@@ -763,7 +763,7 @@ impl CpalMidir {
         let config = self.config.clone();
         let num_device_channels = self.output.config.channels as usize;
         let mut num_processed_samples = 0usize;
-        move |data, _info| {
+        let mut process_block = move |data: &mut [T]| {
             let mut transport = Transport::new(config.sample_rate);
             transport.pos_samples = Some(num_processed_samples as i64);
             transport.tempo = Some(config.tempo as f64);
@@ -834,7 +834,7 @@ impl CpalMidir {
 
             {
                 // Even though we told CPAL that we wanted `buffer_size` samples, it may still give
-                // us fewer. If we receive more than what we configured, then this will panic.
+                // us fewer. Larger buffers are split up below.
                 let actual_sample_count = data.len() / num_device_channels;
                 assert!(
                     actual_sample_count <= buffer_size,
@@ -885,8 +885,12 @@ impl CpalMidir {
 
                 midi_input_events.clear();
                 if let Some(input_event_rb_consumer) = &mut input_event_rb_consumer {
-                    if let Ok(event) = input_event_rb_consumer.pop() {
-                        midi_input_events.push(event);
+                    // Everything that came in since the last block, without growing the vector
+                    while midi_input_events.len() < MIDI_EVENT_QUEUE_CAPACITY {
+                        match input_event_rb_consumer.pop() {
+                            Ok(event) => midi_input_events.push(event),
+                            Err(_) => break,
+                        }
                     }
                 }
 
@@ -929,7 +933,16 @@ impl CpalMidir {
                 }
             }
 
-            num_processed_samples += buffer_size;
+            num_processed_samples += data.len() / num_device_channels;
+        };
+
+        // The device may run at another block size than the one we asked for, for instance when it
+        // is shared with another application or when the OS resamples our output
+        move |data, _info| {
+            data.fill(T::EQUILIBRIUM);
+            for block in data.chunks_mut(buffer_size * num_device_channels) {
+                process_block(block);
+            }
         }
     }
 }
