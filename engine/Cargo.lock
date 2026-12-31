@@ -3400,6 +3400,8 @@ dependencies = [
  "nih_plug_egui",
  "rfd",
  "rtrb 0.3.5",
+ "serde",
+ "serde_json",
  "v8-core",
  "v8-machine",
  "v8-voice",

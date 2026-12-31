@@ -23,6 +23,9 @@ nih_plug_egui = { path = "../../vendor/nih_plug_egui" } # nih-plug's, redraws on
 rtrb = "0.3"
 midir = "0.9.1"
 rfd = "0.15"
+# audio.json (audio.rs)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 
 # the bank dialog opens from the main queue (editor.rs pick_bank); the version rfd already uses
 [target.'cfg(target_os = "macos")'.dependencies]

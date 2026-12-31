@@ -9,9 +9,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
-use super::backend::Backend;
+use super::backend::{Backend, RunHooks};
 use super::config::WrapperConfig;
+use super::control::{AudioMidiSettings, StandaloneControl};
 use super::context::{WrapperGuiContext, WrapperInitContext, WrapperProcessContext};
 use crate::event_loop::{EventLoop, MainThreadExecutor, OsEventLoop};
 use crate::prelude::{
@@ -64,9 +66,12 @@ pub struct Wrapper<P: Plugin, B: Backend<P>> {
     /// deserialization.
     param_id_to_ptr: HashMap<String, ParamPtr>,
 
-    /// The bus and buffer configurations are static for the standalone target.
+    /// The bus configuration is static for the standalone target.
     audio_io_layout: AudioIOLayout,
-    buffer_config: BufferConfig,
+    /// Changes when the application switches devices through `control`.
+    buffer_config: Mutex<BufferConfig>,
+    /// Requests for other devices from the application, if it supports that.
+    control: Option<Arc<StandaloneControl>>,
 
     /// Parameter changes that have been output by the GUI that have not yet been set in the plugin.
     /// This queue will be flushed at the end of every processing cycle, just like in the plugin
@@ -111,6 +116,18 @@ pub enum Task<P: Plugin> {
 pub enum WrapperError {
     /// The plugin returned `false` during initialization.
     InitializationFailed,
+}
+
+/// Why [`Wrapper::run_backend()`] returned.
+enum RunResult {
+    /// The application closes or the plugin returned an error.
+    Finished,
+    /// The application asked for other settings.
+    Requested(AudioMidiSettings),
+    /// The devices could not be opened.
+    NotStarted(String),
+    /// The device went away.
+    Lost(String),
 }
 
 struct WrapperWindowHandler {
@@ -175,7 +192,11 @@ impl<P: Plugin, B: Backend<P>> MainThreadExecutor<Task<P>> for Wrapper<P, B> {
 impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
     /// Instantiate a new instance of the standalone wrapper. Returns an error if the plugin does
     /// not accept the IO configuration from the wrapper config.
-    pub fn new(backend: B, config: WrapperConfig) -> Result<Arc<Self>, WrapperError> {
+    pub fn new(
+        backend: B,
+        config: WrapperConfig,
+        control: Option<Arc<StandaloneControl>>,
+    ) -> Result<Arc<Self>, WrapperError> {
         // The backend has already queried this, so this will never cause the program to exit
         // TODO: Do the validation and parsing in the argument parser so this value can be stored on
         //       the config itself. Right now clap doesn't support this.
@@ -240,13 +261,14 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
                 .collect(),
 
             audio_io_layout,
-            buffer_config: BufferConfig {
+            buffer_config: Mutex::new(BufferConfig {
                 sample_rate: config.sample_rate,
                 min_buffer_size: None,
                 max_buffer_size: config.period_size,
                 // TODO: Detect JACK freewheeling and report it here
                 process_mode: ProcessMode::Realtime,
-            },
+            }),
+            control,
             config,
 
             unprocessed_param_changes: ArrayQueue::new(EVENT_QUEUE_CAPACITY),
@@ -282,24 +304,33 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
             })
             .map(|editor| Arc::new(Mutex::new(editor)));
 
-        // Before initializing the plugin, make sure all smoothers are set the the default values
-        for param in wrapper.param_id_to_ptr.values() {
-            unsafe { param.update_smoother(wrapper.buffer_config.sample_rate, true) };
-        }
-
-        {
-            let mut plugin = wrapper.plugin.lock();
-            if !plugin.initialize(
-                &wrapper.audio_io_layout,
-                &wrapper.buffer_config,
-                &mut wrapper.make_init_context(),
-            ) {
-                return Err(WrapperError::InitializationFailed);
-            }
-            process_wrapper(|| plugin.reset());
+        if !wrapper.initialize_plugin() {
+            return Err(WrapperError::InitializationFailed);
         }
 
         Ok(wrapper)
+    }
+
+    /// (Re)initialize the plugin for the current buffer configuration.
+    fn initialize_plugin(&self) -> bool {
+        let buffer_config = *self.buffer_config.lock();
+
+        // Before initializing the plugin, make sure all smoothers are set the the default values
+        for param in self.param_id_to_ptr.values() {
+            unsafe { param.update_smoother(buffer_config.sample_rate, true) };
+        }
+
+        let mut plugin = self.plugin.lock();
+        if !plugin.initialize(
+            &self.audio_io_layout,
+            &buffer_config,
+            &mut self.make_init_context(),
+        ) {
+            return false;
+        }
+        process_wrapper(|| plugin.reset());
+
+        true
     }
 
     /// Open the editor, start processing audio, and block this thread until the editor is closed.
@@ -505,8 +536,150 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
         should_terminate: Arc<AtomicBool>,
         gui_task_sender: channel::Sender<GuiTask>,
     ) {
-        self.clone().backend.borrow_mut().run(
+        let Some(control) = self.control.clone() else {
+            let hooks = RunHooks {
+                started: &|| (),
+                should_stop: &|| false,
+            };
+            if let Err(err) = self.run_backend(hooks, &should_terminate, &gui_task_sender) {
+                nih_error!("{err:#}");
+            }
+
+            return;
+        };
+
+        let mut settings = control.status().settings;
+        // Whether `settings` is what the user asked for
+        let mut requested = false;
+        // What to go back to when a requested change doesn't work
+        let mut previous: Option<AudioMidiSettings> = None;
+        let mut remarks: Vec<String> = Vec::new();
+        loop {
+            let result = self.run_settings(
+                &control,
+                &settings,
+                requested,
+                std::mem::take(&mut remarks),
+                &should_terminate,
+                &gui_task_sender,
+            );
+            requested = false;
+            match result {
+                RunResult::Finished => return,
+                RunResult::Requested(new_settings) => {
+                    previous = Some(control.status().settings);
+                    settings = new_settings;
+                    requested = true;
+                }
+                RunResult::NotStarted(err) if previous.is_some() => {
+                    nih_error!("{err}");
+                    remarks.push(format!("{err}. Went back to the previous settings"));
+                    settings = previous.take().unwrap();
+                }
+                RunResult::NotStarted(err) | RunResult::Lost(err) => {
+                    nih_error!("{err}");
+                    previous = None;
+                    if settings.output_device.take().is_some() {
+                        settings.first_channel = 0;
+                        remarks.push(format!("{err}. Using the system's output"));
+                        continue;
+                    }
+
+                    // There is nothing left to try until the user picks something else
+                    control.set_stopped(err);
+                    settings = loop {
+                        if should_terminate.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if let Some(new_settings) = control.take_request() {
+                            break new_settings;
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    };
+                    requested = true;
+                }
+            }
+        }
+    }
+
+    /// Open the devices from the settings and process audio until something changes.
+    fn run_settings(
+        self: &Arc<Self>,
+        control: &Arc<StandaloneControl>,
+        requested_settings: &AudioMidiSettings,
+        requested: bool,
+        mut remarks: Vec<String>,
+        should_terminate: &Arc<AtomicBool>,
+        gui_task_sender: &channel::Sender<GuiTask>,
+    ) -> RunResult {
+        let settings = match self.backend.borrow_mut().configure(requested_settings) {
+            Ok((settings, new_remarks)) => {
+                remarks.extend(new_remarks);
+                settings
+            }
+            Err(err) => return RunResult::NotStarted(format!("{err:#}")),
+        };
+
+        let buffer_config = {
+            let mut buffer_config = self.buffer_config.lock();
+            let old_buffer_config = *buffer_config;
+            if let Some(sample_rate) = settings.sample_rate {
+                buffer_config.sample_rate = sample_rate as f32;
+            }
+            buffer_config.max_buffer_size = settings.period_size;
+            (old_buffer_config != *buffer_config).then_some(*buffer_config)
+        };
+        if buffer_config.is_some() && !self.initialize_plugin() {
+            return RunResult::NotStarted(String::from("The plugin failed to initialize"));
+        }
+
+        let started = AtomicBool::new(false);
+        let hooks = RunHooks {
+            started: &|| {
+                started.store(true, Ordering::SeqCst);
+                control.set_running(
+                    settings.clone(),
+                    remarks.join(". "),
+                    requested.then_some(requested_settings),
+                );
+                control.refresh();
+            },
+            should_stop: &|| should_terminate.load(Ordering::SeqCst) || control.has_request(),
+        };
+        let result = self.run_backend(hooks, should_terminate, gui_task_sender);
+
+        if should_terminate.load(Ordering::SeqCst) {
+            return RunResult::Finished;
+        }
+        match result {
+            Err(err) if started.load(Ordering::SeqCst) => RunResult::Lost(format!("{err:#}")),
+            Err(err) => RunResult::NotStarted(format!("{err:#}")),
+            Ok(()) => match control.take_request() {
+                Some(settings) => RunResult::Requested(settings),
+                None => RunResult::Finished,
+            },
+        }
+    }
+
+    /// Process audio with the backend's current devices.
+    fn run_backend(
+        self: &Arc<Self>,
+        hooks: RunHooks,
+        should_terminate: &Arc<AtomicBool>,
+        gui_task_sender: &channel::Sender<GuiTask>,
+    ) -> anyhow::Result<()> {
+        // The backend may hold on to the callback for longer than it runs (see the CPAL backend),
+        // and that should not keep the plugin from being dropped
+        let this = Arc::downgrade(self);
+        let should_terminate = should_terminate.clone();
+        let gui_task_sender = gui_task_sender.clone();
+        self.backend.borrow_mut().run(
+            hooks,
             move |buffer, aux, transport, input_events, output_events| {
+                let Some(this) = this.upgrade() else {
+                    return false;
+                };
+
                 // TODO: This process wrapper should actually be in the backends (since the backends
                 //       should also not allocate in their audio callbacks), but that's a bit more
                 //       error prone
@@ -515,13 +688,13 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
                         return false;
                     }
 
-                    let sample_rate = self.buffer_config.sample_rate;
+                    let sample_rate = this.buffer_config.lock().sample_rate;
                     {
-                        let mut plugin = self.plugin.lock();
+                        let mut plugin = this.plugin.lock();
                         if let ProcessStatus::Error(err) = plugin.process(
                             buffer,
                             aux,
-                            &mut self.make_process_context(transport, input_events, output_events),
+                            &mut this.make_process_context(transport, input_events, output_events),
                         ) {
                             nih_error!("The plugin returned an error while processing:");
                             nih_error!("{}", err);
@@ -542,11 +715,11 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
                     // We'll always write these events to the first sample, so even when we add note
                     // output we shouldn't have to think about interleaving events here
                     while let Some((param_ptr, normalized_value)) =
-                        self.unprocessed_param_changes.pop()
+                        this.unprocessed_param_changes.pop()
                     {
                         if unsafe { param_ptr.set_normalized_value(normalized_value) } {
                             unsafe { param_ptr.update_smoother(sample_rate, false) };
-                            let task_posted = self.schedule_gui(Task::ParameterValueChanged(
+                            let task_posted = this.schedule_gui(Task::ParameterValueChanged(
                                 param_ptr,
                                 normalized_value,
                             ));
@@ -563,13 +736,13 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
                     // the host also wants to load plugin state.
                     // FIXME: Zero capacity channels allocate on receiving, find a better
                     //        alternative that doesn't do that
-                    let updated_state = permit_alloc(|| self.updated_state_receiver.try_recv());
+                    let updated_state = permit_alloc(|| this.updated_state_receiver.try_recv());
                     if let Ok(mut state) = updated_state {
-                        self.set_state_inner(&mut state);
+                        this.set_state_inner(&mut state);
 
                         // We'll pass the state object back to the GUI thread so deallocation can
                         // happen there without potentially blocking the audio thread
-                        if let Err(err) = self.updated_state_sender.send(state) {
+                        if let Err(err) = this.updated_state_sender.send(state) {
                             nih_debug_assert_failure!(
                                 "Failed to send state object back to GUI thread: {}",
                                 err
@@ -580,7 +753,7 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
                     true
                 })
             },
-        );
+        )
     }
 
     fn make_gui_context(self: Arc<Self>) -> Arc<WrapperGuiContext<P, B>> {
@@ -628,12 +801,13 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
         //        supports runtime preset loading. `state::deserialize_object()` normally never
         //        allocates, but if the plugin has persistent non-parameter data then its
         //        `deserialize_fields()` implementation may still allocate.
+        let buffer_config = *self.buffer_config.lock();
         let mut success = permit_alloc(|| unsafe {
             state::deserialize_object::<P>(
                 state,
                 self.params.clone(),
                 |param_id| self.param_id_to_ptr.get(param_id).copied(),
-                Some(&self.buffer_config),
+                Some(&buffer_config),
             )
         });
         if !success {
@@ -651,7 +825,7 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
             success = permit_alloc(|| {
                 plugin.initialize(
                     &self.audio_io_layout,
-                    &self.buffer_config,
+                    &buffer_config,
                     &mut init_context,
                 )
             });
