@@ -43,6 +43,9 @@ pub struct WrapperConfig {
     /// Specifying an empty string or other invalid value will list all available output devices.
     #[clap(value_parser, long)]
     pub output_device: Option<String>,
+    /// The first output channel to play on, for output devices with more channels than the plugin.
+    #[clap(value_parser = clap::value_parser!(u32).range(1..), long, default_value = "1")]
+    pub output_channel: u32,
     /// The input MIDI device for the ALSA, CoreAudio, and WASAPI backends.
     ///
     /// Specifying an empty string or other invalid value will list all available MIDI inputs.

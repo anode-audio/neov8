@@ -12,7 +12,7 @@ use jack::{
 use parking_lot::Mutex;
 
 use super::super::config::WrapperConfig;
-use super::Backend;
+use super::{Backend, RunHooks};
 use crate::midi::MidiResult;
 use crate::prelude::{
     AudioIOLayout, AuxiliaryBuffers, Buffer, MidiConfig, NoteEvent, Plugin, PluginNoteEvent,
@@ -55,6 +55,7 @@ impl ChannelPointerVec {
 impl<P: Plugin> Backend<P> for Jack {
     fn run(
         &mut self,
+        _hooks: RunHooks,
         mut cb: impl FnMut(
                 &mut Buffer,
                 &mut AuxiliaryBuffers,
@@ -64,7 +65,7 @@ impl<P: Plugin> Backend<P> for Jack {
             ) -> bool
             + 'static
             + Send,
-    ) {
+    ) -> Result<()> {
         let client = self.client.take().unwrap();
         let buffer_size = client.buffer_size();
 
@@ -314,6 +315,8 @@ impl<P: Plugin> Backend<P> for Jack {
         // And put the client back where it belongs in case this function is called a second time
         let (client, _, _) = async_client.deactivate().unwrap();
         self.client = Some(client);
+
+        Ok(())
     }
 }
 

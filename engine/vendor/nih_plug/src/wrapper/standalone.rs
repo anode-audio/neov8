@@ -1,8 +1,11 @@
 //! A standalone plugin target that directly connects to the system's audio and MIDI ports instead
 //! of relying on a plugin host. This is mostly useful for quickly testing GUI changes.
 
-use clap::{CommandFactory, FromArgMatches};
+use clap::parser::ValueSource;
+use clap::{ArgMatches, CommandFactory, FromArgMatches};
+use std::sync::Arc;
 
+pub use self::control::StandaloneControl;
 use self::backend::Backend;
 use self::config::WrapperConfig;
 use self::wrapper::{Wrapper, WrapperError};
@@ -11,6 +14,7 @@ use crate::prelude::Plugin;
 
 mod backend;
 mod config;
+pub mod control;
 mod context;
 mod wrapper;
 
@@ -60,17 +64,81 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
 ) -> bool {
     setup_logger();
 
+    let (config, _) = parse_args::<P>(args);
+    run_config::<P>(config)
+}
+
+/// The same as [`nih_export_standalone_with_args()`], but the application can switch to other audio
+/// and MIDI devices while it is running, and doesn't exit when a device is missing. The control's
+/// initial settings are used unless the arguments say otherwise. Only the ALSA, CoreAudio and
+/// WASAPI backends support this, [`StandaloneControl::is_available()`] tells if one is in use.
+pub fn nih_export_standalone_with_control<P: Plugin, Args: IntoIterator<Item = String>>(
+    args: Args,
+    control: Arc<StandaloneControl>,
+) -> bool {
+    setup_logger();
+
+    let (config, matches) = parse_args::<P>(args);
+    let host_id = match config.backend {
+        #[cfg(target_os = "linux")]
+        config::BackendType::Alsa => cpal::HostId::Alsa,
+        #[cfg(target_os = "macos")]
+        config::BackendType::CoreAudio => cpal::HostId::CoreAudio,
+        #[cfg(target_os = "windows")]
+        config::BackendType::Wasapi => cpal::HostId::Wasapi,
+        _ => return run_config::<P>(config),
+    };
+
+    // Empty names list what is available
+    let is_empty = |name: &Option<String>| name.as_deref() == Some("");
+    if is_empty(&config.output_device) || is_empty(&config.midi_input) {
+        return run_config::<P>(config);
+    }
+
+    let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    let mut settings = control.status().settings;
+    if given("output_device") {
+        settings.output_device = config.output_device.clone();
+        settings.first_channel = 0;
+    }
+    if given("output_channel") {
+        settings.first_channel = config.output_channel - 1;
+    }
+    if given("sample_rate") {
+        settings.sample_rate = Some(config.sample_rate as u32);
+    }
+    if given("period_size") {
+        settings.period_size = config.period_size;
+    }
+    if given("midi_input") {
+        settings.midi_input = config.midi_input.clone();
+    }
+    control.set_initial(settings.clone());
+    control.set_host(host_id);
+    control.refresh();
+
+    // The devices are opened on the audio thread, but the plugin should start out with the right
+    // sample rate
+    let backend = backend::CpalMidir::new_unconfigured::<P>(config.clone(), host_id);
+    let config = backend.fit_config(&settings).map_or(config, |(c, _, _)| c);
+
+    run_wrapper_with_control::<P, _>(backend, config, Some(control))
+}
+
+fn parse_args<P: Plugin>(args: impl IntoIterator<Item = String>) -> (WrapperConfig, ArgMatches) {
     // Instead of parsing this directly, we need to take a bit of a roundabout approach to get the
     // plugin's name and vendor in here since they'd otherwise be taken from NIH-plug's own
     // `Cargo.toml` file.
-    let config = WrapperConfig::from_arg_matches(
-        &WrapperConfig::command()
-            .name(P::NAME)
-            .author(P::VENDOR)
-            .get_matches_from(args),
-    )
-    .unwrap_or_else(|err| err.exit());
+    let matches = WrapperConfig::command()
+        .name(P::NAME)
+        .author(P::VENDOR)
+        .get_matches_from(args);
+    let config = WrapperConfig::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
 
+    (config, matches)
+}
+
+fn run_config<P: Plugin>(config: WrapperConfig) -> bool {
     match config.backend {
         config::BackendType::Auto => {
             let result = backend::Jack::new::<P>(config.clone()).map(|backend| {
@@ -176,7 +244,15 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
 }
 
 fn run_wrapper<P: Plugin, B: Backend<P>>(backend: B, config: WrapperConfig) -> bool {
-    let wrapper = match Wrapper::<P, _>::new(backend, config) {
+    run_wrapper_with_control::<P, B>(backend, config, None)
+}
+
+fn run_wrapper_with_control<P: Plugin, B: Backend<P>>(
+    backend: B,
+    config: WrapperConfig,
+    control: Option<Arc<StandaloneControl>>,
+) -> bool {
+    let wrapper = match Wrapper::<P, _>::new(backend, config, control) {
         Ok(wrapper) => wrapper,
         Err(err) => {
             print_error(err);

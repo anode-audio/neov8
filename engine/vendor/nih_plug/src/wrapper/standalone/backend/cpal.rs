@@ -12,10 +12,16 @@ use rtrb::RingBuffer;
 use std::borrow::Borrow;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::ScopedJoinHandle;
+use std::time::Duration;
 
 use super::super::config::WrapperConfig;
-use super::Backend;
+#[cfg(not(target_os = "macos"))]
+use super::super::control::OutputDevice;
+use super::super::control::{resolve, AudioMidiSettings, Choices};
+use super::{Backend, RunHooks};
 use crate::midi::MidiResult;
 use crate::prelude::{
     AudioIOLayout, AuxiliaryBuffers, Buffer, MidiConfig, NoteEvent, Plugin, PluginNoteEvent,
@@ -25,13 +31,18 @@ use crate::wrapper::util::buffer_management::{BufferManager, ChannelPointers};
 
 const MIDI_EVENT_QUEUE_CAPACITY: usize = 2048;
 
+/// How often the thread that waits for the streams looks at `RunHooks::should_stop()`.
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// Uses CPAL for audio and midir for MIDI.
 pub struct CpalMidir {
     config: WrapperConfig,
     audio_io_layout: AudioIOLayout,
+    host_id: cpal::HostId,
 
     input: Option<CpalDevice>,
-    output: CpalDevice,
+    /// Only `None` before the first `configure()` after `new_unconfigured()`.
+    output: Option<CpalDevice>,
 
     midi_input: Mutex<Option<MidirInputDevice>>,
     midi_output: Mutex<Option<MidirOutputDevice>>,
@@ -92,9 +103,31 @@ enum MidiOutputTask<P: Plugin> {
 }
 
 impl<P: Plugin> Backend<P> for CpalMidir {
+    fn configure(
+        &mut self,
+        settings: &AudioMidiSettings,
+    ) -> Result<(AudioMidiSettings, Vec<String>)> {
+        #[allow(unused_mut)]
+        let (config, settings, mut remarks) = self.fit_config(settings)?;
+
+        #[cfg(target_os = "macos")]
+        if let Err(err) = super::coreaudio::set_device_sample_rate(
+            config.output_device.as_deref(),
+            config.sample_rate as u32,
+        ) {
+            // Not fatal, CoreAudio resamples
+            remarks.push(format!("Could not change the interface's sample rate: {err}"));
+        }
+
+        *self = Self::new::<P>(config, self.host_id)?;
+
+        Ok((settings, remarks))
+    }
+
     fn run(
         &mut self,
-        cb: impl FnMut(
+        hooks: RunHooks,
+        mut cb: impl FnMut(
                 &mut Buffer,
                 &mut AuxiliaryBuffers,
                 Transport,
@@ -103,7 +136,9 @@ impl<P: Plugin> Backend<P> for CpalMidir {
             ) -> bool
             + 'static
             + Send,
-    ) {
+    ) -> Result<()> {
+        let output = self.output.as_ref().context("No audio output device")?;
+
         // So this is a lot of fun. There are up to four separate streams here, all using their own
         // callbacks. The audio output stream acts as the primary stream, and everything else either
         // sends data to it or (in the case of the MIDI output stream) receives data from it using
@@ -125,13 +160,13 @@ impl<P: Plugin> Backend<P> for CpalMidir {
         // realtime unsafe, and to be able to output MIDI with midir you need to transform between
         // `MidiOutputPort` and `MidiOutputPortConnection` types by taking values out of an
         // `Option`.
-        std::thread::scope(|s| {
+        std::thread::scope(|s| -> Result<()> {
             let mut _input_stream: Option<Stream> = None;
             let mut input_rb_consumer: Option<rtrb::Consumer<f32>> = None;
             if let Some(input) = &self.input {
                 // Data is sent to the output data callback using a wait-free ring buffer
                 let (rb_producer, rb_consumer) = RingBuffer::new(
-                    self.output.config.channels as usize * self.config.period_size as usize,
+                    output.config.channels as usize * self.config.period_size as usize,
                 );
                 input_rb_consumer = Some(rb_consumer);
 
@@ -171,10 +206,8 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                     (SampleFormat::F32, f32),
                     (SampleFormat::F64, f64)
                 )
-                .expect("Fatal error creating the capture stream");
-                stream
-                    .play()
-                    .expect("Fatal error trying to start the capture stream");
+                .context("Could not open the audio input")?;
+                stream.play().context("Could not start the audio input")?;
                 _input_stream = Some(stream);
 
                 // Playback is delayed one period if we're capturing audio so it has something to
@@ -280,20 +313,40 @@ impl<P: Plugin> Backend<P> for CpalMidir {
             // streams on another thread instead of blocking
             let parker = Parker::new();
             let unparker = parker.unparker().clone();
+            let playback_error: Arc<Mutex<Option<cpal::StreamError>>> = Arc::default();
             let error_cb = {
                 let unparker = unparker.clone();
+                let playback_error = playback_error.clone();
                 move |err| {
                     nih_error!("Error during playback: {err:#}");
+                    *playback_error.lock() = Some(err);
                     unparker.clone().unpark();
+                }
+            };
+            let finished = Arc::new(AtomicBool::new(false));
+            let cb = {
+                let finished = finished.clone();
+                move |buffer: &mut Buffer,
+                      aux: &mut AuxiliaryBuffers,
+                      transport: Transport,
+                      input_events: &[PluginNoteEvent<P>],
+                      output_events: &mut Vec<PluginNoteEvent<P>>| {
+                    let keep_going = cb(buffer, aux, transport, input_events, output_events);
+                    if !keep_going {
+                        finished.store(true, Ordering::SeqCst);
+                    }
+
+                    keep_going
                 }
             };
 
             macro_rules! build_output_streams {
                 ($sample_format:expr, $(($format:path, $primitive_type:ty)),*) => {
                     match $sample_format {
-                        $($format => self.output.device.build_output_stream(
-                            &self.output.config,
+                        $($format => output.device.build_output_stream(
+                            &output.config,
                             self.build_output_data_callback::<P, $primitive_type>(
+                                output.config.channels as usize,
                                 unparker,
                                 input_rb_consumer,
                                 midi_input_rb_consumer,
@@ -310,7 +363,7 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                 }
             }
             let output_stream = build_output_streams!(
-                self.output.sample_format,
+                output.sample_format,
                 (SampleFormat::I8, i8),
                 (SampleFormat::I16, i16),
                 (SampleFormat::I32, i32),
@@ -322,15 +375,25 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                 (SampleFormat::F32, f32),
                 (SampleFormat::F64, f64)
             )
-            .expect("Fatal error creating the output stream");
+            .context("Could not open the audio output")?;
 
             // TODO: Wait a period before doing this when also reading the input
             output_stream
                 .play()
-                .expect("Fatal error trying to start the output stream");
+                .context("Could not start the audio output")?;
+            (hooks.started)();
 
             // Wait for the audio thread to exit
-            parker.park();
+            while !finished.load(Ordering::SeqCst)
+                && playback_error.lock().is_none()
+                && !(hooks.should_stop)()
+            {
+                parker.park_timeout(STOP_POLL_INTERVAL);
+            }
+
+            // Dropping the stream is not enough on macOS. CPAL's disconnect listener keeps a
+            // reference to the stream it belongs to, so the device would keep on playing.
+            let _ = output_stream.pause();
 
             // The Midir API requires us to take things out of Options and transform between these
             // structs
@@ -356,11 +419,178 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                         port: midi_output_connection.port,
                     }
                 });
-        });
+
+            let playback_error = playback_error.lock().take();
+            match playback_error {
+                Some(err) => Err(err).context("The audio output stopped"),
+                None => Ok(()),
+            }
+        })
     }
 }
 
+/// Write the plugin's channels to a device's interleaved buffer, starting at one of the device's
+/// channels. The other ones are silenced.
+fn interleave<T: Sample + FromSample<f32>>(
+    data: &mut [T],
+    channels: &[Vec<f32>],
+    num_device_channels: usize,
+    first_channel: usize,
+) {
+    for (n, frame) in data.chunks_mut(num_device_channels).enumerate() {
+        frame.fill(T::EQUILIBRIUM);
+        for (sample, channel) in frame.iter_mut().skip(first_channel).zip(channels) {
+            *sample = T::from_sample(channel[n]);
+        }
+    }
+}
+
+/// The devices and ports that are present right now.
+pub fn list_choices(host_id: cpal::HostId) -> Choices {
+    let mut choices = Choices::default();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = host_id;
+        (choices.outputs, choices.default_output) = super::coreaudio::outputs();
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(host) = cpal::host_from_id(host_id) {
+        choices.default_output = host.default_output_device().and_then(describe_output);
+        if let Ok(devices) = host.output_devices() {
+            choices.outputs = devices.filter_map(describe_output).collect();
+        }
+    }
+    if let Ok(midi_input) = MidiInput::new("Port scan") {
+        choices.midi_inputs = midi_input
+            .ports()
+            .iter()
+            .filter_map(|port| midi_input.port_name(port).ok())
+            .collect();
+    }
+
+    choices
+}
+
+/// Find an output device by its name.
+fn find_output_device(host: &cpal::Host, name: &str) -> Option<Device> {
+    let has_name = |d: &Device| d.name().is_ok_and(|n| n == name);
+
+    // `output_devices()` leaves out devices without inputs on macOS, see the `coreaudio` module
+    #[cfg(target_os = "macos")]
+    return host
+        .devices()
+        .ok()?
+        .nth(super::coreaudio::output_index(name)?)
+        .filter(has_name);
+    #[cfg(not(target_os = "macos"))]
+    return host.output_devices().ok()?.find(has_name);
+}
+
+/// The formats an output device supports. `name` is `None` for the default device.
+fn supported_output_configs(
+    device: &Device,
+    name: Option<&str>,
+) -> Result<Vec<cpal::SupportedStreamConfigRange>> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = device;
+        let output = super::coreaudio::output(name).context("The device was not found")?;
+        let buffer_size = match output.period_range {
+            Some((min, max)) => cpal::SupportedBufferSize::Range { min, max },
+            None => cpal::SupportedBufferSize::Unknown,
+        };
+
+        Ok(output
+            .sample_rates
+            .iter()
+            .map(|rate| {
+                cpal::SupportedStreamConfigRange::new(
+                    output.channels as u16,
+                    cpal::SampleRate(*rate),
+                    cpal::SampleRate(*rate),
+                    buffer_size.clone(),
+                    // CoreAudio converts, and this is what CPAL always uses
+                    SampleFormat::F32,
+                )
+            })
+            .collect())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = name;
+        Ok(device.supported_output_configs()?.collect())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn describe_output(device: Device) -> Option<OutputDevice> {
+    let configs: Vec<_> = device.supported_output_configs().ok()?.collect();
+    let ranges = configs
+        .iter()
+        .map(|c| (c.min_sample_rate().0, c.max_sample_rate().0));
+    let period_range = configs
+        .iter()
+        .filter_map(|c| match c.buffer_size() {
+            cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+            cpal::SupportedBufferSize::Unknown => None,
+        })
+        .reduce(|(min, max), (other_min, other_max)| (min.max(other_min), max.min(other_max)))
+        .filter(|(min, max)| min <= max);
+
+    Some(OutputDevice {
+        name: device.name().ok()?,
+        channels: configs.iter().map(|c| c.channels()).max()? as u32,
+        sample_rates: OutputDevice::sample_rates_from_ranges(ranges),
+        current_sample_rate: device
+            .default_output_config()
+            .ok()
+            .map(|c| c.sample_rate().0),
+        period_range,
+    })
+}
+
 impl CpalMidir {
+    /// Create the backend without opening anything. `configure()` needs to be called before it can
+    /// be used.
+    pub fn new_unconfigured<P: Plugin>(config: WrapperConfig, host_id: cpal::HostId) -> Self {
+        Self {
+            audio_io_layout: config.audio_io_layout_or_exit::<P>(),
+            config,
+            host_id,
+            input: None,
+            output: None,
+            midi_input: Mutex::new(None),
+            midi_output: Mutex::new(None),
+        }
+    }
+
+    /// Fit settings to the devices that are present. Returns the matching configuration, the
+    /// settings that will be used, and a remark for everything that differs from what was asked.
+    pub fn fit_config(
+        &self,
+        settings: &AudioMidiSettings,
+    ) -> Result<(WrapperConfig, AudioMidiSettings, Vec<String>)> {
+        let num_output_channels = self
+            .audio_io_layout
+            .main_output_channels
+            .map(NonZeroU32::get)
+            .unwrap_or_default();
+        let choices = list_choices(self.host_id);
+        let (settings, remarks) =
+            resolve(settings, &choices, num_output_channels).map_err(anyhow::Error::msg)?;
+
+        let mut config = self.config.clone();
+        config.output_device = settings.output_device.clone();
+        config.output_channel = settings.first_channel + 1;
+        config.period_size = settings.period_size;
+        config.midi_input = settings.midi_input.clone();
+        if let Some(sample_rate) = settings.sample_rate {
+            config.sample_rate = sample_rate as f32;
+        }
+
+        Ok((config, settings, remarks))
+    }
+
     /// Initialize the backend with the specified host. Returns an error if this failed for whatever
     /// reason.
     pub fn new<P: Plugin>(config: WrapperConfig, cpal_host_id: cpal::HostId) -> Result<Self> {
@@ -410,19 +640,14 @@ impl CpalMidir {
             .transpose()?;
 
         let output_device = match config.output_device.as_ref() {
-            Some(name) => host
-                .output_devices()
-                .context("No audio output devices available")?
-                .find(|d| d.name().as_deref().map(|n| n == name).unwrap_or(false))
-                .with_context(|| {
-                    let mut message =
-                        format!("Unknown output device '{name}'. Available devices are:");
-                    for device_name in host.output_devices().unwrap().flat_map(|d| d.name()) {
-                        message.push_str(&format!("\n{device_name}"))
-                    }
+            Some(name) => find_output_device(&host, name).with_context(|| {
+                let mut message = format!("Unknown output device '{name}'. Available devices are:");
+                for device in list_choices(cpal_host_id).outputs {
+                    message.push_str(&format!("\n{}", device.name))
+                }
 
-                    message
-                })?,
+                message
+            })?,
             None => host
                 .default_output_device()
                 .context("No default audio output device available")?,
@@ -430,6 +655,7 @@ impl CpalMidir {
 
         let requested_sample_rate = cpal::SampleRate(config.sample_rate as u32);
         let requested_buffer_size = cpal::BufferSize::Fixed(config.period_size);
+        let first_output_channel = config.output_channel as usize - 1;
         let num_input_channels = audio_io_layout
             .main_input_channels
             .map(NonZeroU32::get)
@@ -484,12 +710,13 @@ impl CpalMidir {
             .map(NonZeroU32::get)
             .unwrap_or_default() as usize;
         let output = {
-            let mut output_configs: Vec<_> = output_device
-                .supported_output_configs()
+            let mut output_configs: Vec<_> =
+                supported_output_configs(&output_device, config.output_device.as_deref())
                 .context("Could not get supported audio output configurations")?
+                .into_iter()
                 .filter(|c| match c.buffer_size() {
                     cpal::SupportedBufferSize::Range { min, max } => {
-                        c.channels() as usize >= num_output_channels
+                        c.channels() as usize >= first_output_channel + num_output_channels
                             && (c.min_sample_rate()..=c.max_sample_rate())
                                 .contains(&requested_sample_rate)
                             && (min..=max).contains(&&config.period_size)
@@ -498,7 +725,7 @@ impl CpalMidir {
                 })
                 .collect();
             // Multichannel interfaces may only offer their full channel count. Prefer the closest
-            // match; the plugin plays on the first channels and the others stay silent.
+            // match; the channels the plugin doesn't play on stay silent.
             output_configs.sort_by_key(|c| c.channels());
             if let Some(channels) = output_configs.first().map(|c| c.channels()) {
                 output_configs.retain(|c| c.channels() == channels);
@@ -512,7 +739,9 @@ impl CpalMidir {
                     format!(
                         "The audio output device does not support {} audio channels at a sample \
                          rate of {} Hz and a period size of {} samples",
-                        num_output_channels, config.sample_rate, config.period_size,
+                        first_output_channel + num_output_channels,
+                        config.sample_rate,
+                        config.period_size,
                     )
                 })?;
             let output_config = StreamConfig {
@@ -623,9 +852,10 @@ impl CpalMidir {
         Ok(CpalMidir {
             config,
             audio_io_layout,
+            host_id: cpal_host_id,
 
             input,
-            output,
+            output: Some(output),
 
             midi_input: Mutex::new(midi_input),
             midi_output: Mutex::new(midi_output),
@@ -677,6 +907,7 @@ impl CpalMidir {
 
     fn build_output_data_callback<P, T>(
         &self,
+        num_device_channels: usize,
         unparker: Unparker,
         mut input_rb_consumer: Option<rtrb::Consumer<f32>>,
         mut input_event_rb_consumer: Option<rtrb::Consumer<PluginNoteEvent<P>>>,
@@ -761,7 +992,7 @@ impl CpalMidir {
 
         // Can't borrow from `self` in the callback
         let config = self.config.clone();
-        let num_device_channels = self.output.config.channels as usize;
+        let first_output_channel = config.output_channel as usize - 1;
         let mut num_processed_samples = 0usize;
         let mut process_block = move |data: &mut [T]| {
             let mut transport = Transport::new(config.sample_rate);
@@ -914,12 +1145,7 @@ impl CpalMidir {
 
             // The buffer's samples need to be written to `data` in an interlaced format
             // SAFETY: Dropping `buffers` allows us to borrow `main_io_storage` again
-            for (i, output_sample) in data.iter_mut().enumerate() {
-                let ch = i % num_device_channels;
-                let n = i / num_device_channels;
-                *output_sample =
-                    T::from_sample(main_io_storage.get(ch).map_or(0.0, |channel| channel[n]));
-            }
+            interleave(data, &main_io_storage, num_device_channels, first_output_channel);
 
             if let Some(output_event_rb_producer) = &mut output_event_rb_producer {
                 for event in midi_output_events.drain(..) {
@@ -944,5 +1170,24 @@ impl CpalMidir {
                 process_block(block);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plays_on_the_chosen_channels_only() {
+        let channels = [vec![0.25, 0.5], vec![-0.25, -0.5]];
+        let mut data = [9.0f32; 8];
+        interleave(&mut data, &channels, 4, 2);
+        assert_eq!(data, [0.0, 0.0, 0.25, -0.25, 0.0, 0.0, 0.5, -0.5]);
+        interleave(&mut data, &channels, 4, 0);
+        assert_eq!(data, [0.25, -0.25, 0.0, 0.0, 0.5, -0.5, 0.0, 0.0]);
+
+        let mut stereo = [9.0f32; 4];
+        interleave(&mut stereo, &channels, 2, 0);
+        assert_eq!(stereo, [0.25, -0.25, 0.5, -0.5]);
     }
 }

@@ -1,9 +1,10 @@
+use anyhow::Result;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use super::super::config::WrapperConfig;
-use super::Backend;
+use super::{Backend, RunHooks};
 use crate::prelude::{AudioIOLayout, AuxiliaryBuffers, Buffer, Plugin, PluginNoteEvent, Transport};
 use crate::wrapper::util::buffer_management::{BufferManager, ChannelPointers};
 
@@ -18,6 +19,7 @@ pub struct Dummy {
 impl<P: Plugin> Backend<P> for Dummy {
     fn run(
         &mut self,
+        _hooks: RunHooks,
         mut cb: impl FnMut(
                 &mut Buffer,
                 &mut AuxiliaryBuffers,
@@ -27,7 +29,7 @@ impl<P: Plugin> Backend<P> for Dummy {
             ) -> bool
             + 'static
             + Send,
-    ) {
+    ) -> Result<()> {
         // We can't really do anything meaningful here, so we'll simply periodically call the
         // callback with empty buffers
         let interval =
@@ -175,6 +177,8 @@ impl<P: Plugin> Backend<P> for Dummy {
             let period_end = Instant::now();
             std::thread::sleep((period_start + interval).saturating_duration_since(period_end));
         }
+
+        Ok(())
     }
 }
 
