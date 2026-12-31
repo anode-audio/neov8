@@ -461,7 +461,7 @@ fn load_bank(path: &Path, params: &V8Params, shared: &Shared) -> Result<String, 
 }
 
 /// Bank loading and the analog performance controls.
-fn strip(ui: &mut egui::Ui, st: &UiState, params: &Arc<V8Params>, shared: &Arc<Shared>, setter: &ParamSetter) {
+fn strip(ui: &mut egui::Ui, st: &mut UiState, params: &Arc<V8Params>, shared: &Arc<Shared>, setter: &ParamSetter) {
     ui.horizontal(|ui| {
         ui.style_mut().visuals.override_text_color = Some(TEXT);
         if ui.button("LOAD BANK…").on_hover_text("SysEx dump (.syx), cassette recording (.wav) or battery image (.bin)").clicked() {
