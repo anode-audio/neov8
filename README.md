@@ -80,7 +80,11 @@ Needs Rust (`brew install rustup && rustup default stable`; the npm scripts find
   whole instrument whose battery RAM (programs, steps, tuning) is saved with the DAW project, and a new instance
   starts like the app's first start. Notes on MIDI channel 1 reach the RIGHT side (both sides in LAYER and WHOLE 8),
   channel 2 the LEFT side. MASTER volume / tune, joystick X, pressure and Fc pedal are automatable. The bundles are
-  ad-hoc signed for this Mac only (no notarisation); AU (Logic) is not built.
+  ad-hoc signed for this Mac only (no notarisation).
+* **Audio Unit (Logic, GarageBand):** `npm run au` wraps the CLAP plugin as an AUv2 with free-audio's
+  [clap-wrapper](https://github.com/free-audio/clap-wrapper) and installs `NeoV8.component` in
+  `~/Library/Audio/Plug-Ins/Components`. Needs CMake (`brew install cmake`) and the Xcode command-line tools; the
+  first build downloads clap-wrapper and Apple's AudioUnitSDK. Check it with `auval -v aumu Voy8 NeoV`.
 * **Windows and Linux:** the CI workflow (`.github/workflows/build.yml`) builds the app and both plugins for Linux
   (x86-64), Windows (64-bit) and macOS (universal) on every push; each run's artifacts hold `NeoV8-linux.tar.gz`,
   `NeoV8-windows.zip` and `NeoV8-macos.zip` with install notes (`tools/dist/`). Nothing else needs installing:
