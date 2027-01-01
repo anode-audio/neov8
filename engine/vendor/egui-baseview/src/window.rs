@@ -95,8 +95,8 @@ where
 
     physical_size: PhySize,
     scale_policy: WindowScalePolicy,
-    pixels_per_point: f32,
-    points_per_pixel: f32,
+    /// Physical pixels per window point, and window points per egui point (NeoV8: see `DesignWidth`)
+    scale: WindowScale,
     bg_color: Rgba,
     close_requested: bool,
     repaint_after: Option<Instant>,
@@ -132,8 +132,6 @@ where
             WindowScalePolicy::ScaleFactor(scale) => scale,
             WindowScalePolicy::SystemScaleFactor => 1.0,
         } as f32;
-        let points_per_pixel = pixels_per_point.recip();
-
         let screen_rect = Rect::from_min_size(
             Pos2::new(0f32, 0f32),
             vec2(
@@ -195,8 +193,7 @@ where
             clipboard_ctx,
 
             physical_size,
-            pixels_per_point,
-            points_per_pixel,
+            scale: WindowScale { native: pixels_per_point, zoom: 1.0 },
             scale_policy: open_settings.scale_policy,
             bg_color,
             close_requested,
@@ -313,13 +310,36 @@ where
         }
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
-        self.egui_input.screen_rect = Some(calculate_screen_rect(
-            self.physical_size,
-            self.points_per_pixel,
-        ));
+        // NeoV8: the zoom is part of the pixel density egui works with. Setting egui's own zoom factor instead
+        // would lay out one pass for the previous window size on every change.
+        let design = self
+            .egui_ctx
+            .data(|d| d.get_temp::<DesignWidth>(design_width_id()))
+            .map(|d| d.0);
+        let old_zoom = self.scale.zoom;
+        self.scale.zoom = zoom(self.physical_size.width as f32 / self.scale.native, design);
+        let scale = self.scale;
+        if scale.zoom != old_zoom {
+            // The pointer is still at the same place in the window, which is another place in the interface
+            if let Some(pos) = &mut self.pointer_pos_in_points {
+                *pos = to_points((pos.x * old_zoom, pos.y * old_zoom), scale.zoom);
+                self.egui_input.events.push(egui::Event::PointerMoved(*pos));
+            }
+        }
+        self.egui_ctx
+            .data_mut(|d| d.insert_temp(window_scale_id(), scale));
+        let screen_rect =
+            calculate_screen_rect(self.physical_size, scale.pixels_per_point().recip());
+        self.egui_input.screen_rect = Some(screen_rect);
+        if let Some(info) = self.egui_input.viewports.get_mut(&self.viewport_id) {
+            info.native_pixels_per_point = Some(scale.pixels_per_point());
+            info.inner_rect = Some(screen_rect);
+            info.monitor_size = usable_screen(window);
+        }
 
         self.egui_ctx.begin_pass(self.egui_input.take());
 
+        let size_before = self.physical_size;
         //let mut repaint_requested = false;
         let mut queue = Queue::new(
             &mut self.bg_color,
@@ -356,6 +376,14 @@ where
             }
         }
 
+        // NeoV8: when this pass changed the window's size, show its picture stretched to the new size, and draw
+        // the sharp one in the next frame.
+        let resized = self.physical_size != size_before;
+        if resized {
+            self.scale.zoom = zoom(self.physical_size.width as f32 / self.scale.native, design);
+            self.repaint_after = Some(Instant::now());
+        }
+
         let now = Instant::now();
         let do_repaint_now = if let Some(t) = self.repaint_after {
             now >= t || viewport_output.repaint_delay.is_zero()
@@ -369,12 +397,12 @@ where
                 window,
                 self.bg_color,
                 self.physical_size,
-                self.pixels_per_point,
+                self.scale.pixels_per_point(),
                 &mut self.egui_ctx,
                 &mut full_output,
             );
 
-            self.repaint_after = None;
+            self.repaint_after = resized.then_some(now);
         } else if let Some(repaint_after) = now.checked_add(viewport_output.repaint_delay) {
             // Schedule to repaint after the requested time has elapsed.
             self.repaint_after = Some(repaint_after);
@@ -434,7 +462,7 @@ where
                 } => {
                     self.update_modifiers(modifiers);
 
-                    let pos = pos2(position.x as f32, position.y as f32);
+                    let pos = to_points((position.x as f32, position.y as f32), self.scale.zoom);
                     self.pointer_pos_in_points = Some(pos);
                     self.egui_input.events.push(egui::Event::PointerMoved(pos));
                 }
@@ -480,7 +508,7 @@ where
 
                         baseview::ScrollDelta::Pixels { x, y } => (
                             egui::MouseWheelUnit::Point,
-                            egui::vec2(*x, *y) * self.points_per_pixel,
+                            egui::vec2(*x, *y) / self.scale.pixels_per_point(),
                         ),
                     };
 
@@ -572,26 +600,12 @@ where
             }
             baseview::Event::Window(event) => match event {
                 baseview::WindowEvent::Resized(window_info) => {
-                    self.pixels_per_point = match self.scale_policy {
+                    self.scale.native = match self.scale_policy {
                         WindowScalePolicy::ScaleFactor(scale) => scale,
                         WindowScalePolicy::SystemScaleFactor => window_info.scale(),
                     } as f32;
-                    self.points_per_pixel = self.pixels_per_point.recip();
-
+                    // The next pass works out everything that depends on it
                     self.physical_size = window_info.physical_size();
-
-                    let screen_rect =
-                        calculate_screen_rect(self.physical_size, self.points_per_pixel);
-
-                    self.egui_input.screen_rect = Some(screen_rect);
-
-                    let viewport_info = self
-                        .egui_input
-                        .viewports
-                        .get_mut(&self.viewport_id)
-                        .unwrap();
-                    viewport_info.native_pixels_per_point = Some(self.pixels_per_point);
-                    viewport_info.inner_rect = Some(screen_rect);
 
                     // Schedule to repaint on the next frame.
                     self.repaint_after = Some(Instant::now());
@@ -661,4 +675,105 @@ pub struct IdleCheck(pub std::sync::Arc<dyn Fn() -> bool + Send + Sync>);
 
 pub fn idle_check_id() -> egui::Id {
     egui::Id::new("egui_baseview_idle_check")
+}
+
+/// NeoV8: the width in egui points an application lays its interface out for, stored in the egui context's temp data
+/// under [`design_width_id`]. The interface is then scaled as a whole to the window's width.
+#[derive(Clone, Copy, Debug)]
+pub struct DesignWidth(pub f32);
+
+pub fn design_width_id() -> egui::Id {
+    egui::Id::new("egui_baseview_design_width")
+}
+
+/// NeoV8: how the window is scaled, in the egui context's temp data under [`window_scale_id`] during each pass.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowScale {
+    /// Physical pixels per window point, 2 on a retina display
+    pub native: f32,
+    /// Window points per egui point
+    pub zoom: f32,
+}
+
+impl WindowScale {
+    fn pixels_per_point(&self) -> f32 {
+        self.native * self.zoom
+    }
+}
+
+pub fn window_scale_id() -> egui::Id {
+    egui::Id::new("egui_baseview_window_scale")
+}
+
+fn zoom(window_width_points: f32, design: Option<f32>) -> f32 {
+    match design {
+        Some(design) if window_width_points > 0.0 => window_width_points / design,
+        _ => 1.0,
+    }
+}
+
+fn to_points(pos: (f32, f32), zoom: f32) -> Pos2 {
+    pos2(pos.0 / zoom, pos.1 / zoom)
+}
+
+/// The size of the screen the window is on without menu bar and Dock, in window points.
+#[cfg(target_os = "macos")]
+fn usable_screen(window: &Window) -> Option<egui::Vec2> {
+    use objc::{msg_send, runtime::Object, sel, sel_impl};
+    use raw_window_handle::RawWindowHandle;
+
+    #[repr(C)]
+    struct NsRect {
+        origin: [f64; 2],
+        size: [f64; 2],
+    }
+
+    let RawWindowHandle::AppKit(handle) = window.raw_window_handle() else {
+        return None;
+    };
+    let view = handle.ns_view as *mut Object;
+    if view.is_null() {
+        return None;
+    }
+    // SAFETY: baseview's view is alive during its own frame callback, which runs on the main thread. The results can
+    // be nil, and sending `visibleFrame` to nil is avoided.
+    let frame: NsRect = unsafe {
+        let ns_window: *mut Object = msg_send![view, window];
+        if ns_window.is_null() {
+            return None;
+        }
+        let screen: *mut Object = msg_send![ns_window, screen];
+        if screen.is_null() {
+            return None;
+        }
+        msg_send![screen, visibleFrame]
+    };
+    Some(vec2(frame.size[0] as f32, frame.size[1] as f32))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn usable_screen(_window: &Window) -> Option<egui::Vec2> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_zoom_follows_the_window_width() {
+        assert_eq!(zoom(2800.0, Some(1400.0)), 2.0);
+        assert_eq!(zoom(840.0, Some(1400.0)), 0.6);
+        assert_eq!(zoom(1400.0, Some(1400.0)), 1.0);
+        assert_eq!(zoom(900.0, None), 1.0);
+        // a window without a size yet
+        assert_eq!(zoom(0.0, Some(1400.0)), 1.0);
+    }
+
+    #[test]
+    fn pointer_positions_follow_the_zoom() {
+        assert_eq!(to_points((2800.0, 100.0), 2.0), pos2(1400.0, 50.0));
+        let p = to_points((840.0, 60.0), 0.6);
+        assert!((p - pos2(1400.0, 100.0)).length() < 0.001, "{p:?}");
+    }
 }

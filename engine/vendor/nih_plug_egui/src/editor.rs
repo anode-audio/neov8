@@ -2,7 +2,7 @@
 
 use crate::egui::Vec2;
 use crate::egui::ViewportCommand;
-use crate::EguiState;
+use crate::{window_scale_id, EguiState, WindowScale};
 use baseview::gl::GlConfig;
 use baseview::PhySize;
 use baseview::{Size, WindowHandle, WindowOpenOptions, WindowScalePolicy};
@@ -118,8 +118,11 @@ where
 
                 // If the window was requested to resize, ask the host and then follow
                 if let Some(new_size) = egui_state.resolve_request(|| context.request_resize()) {
-                    let pixels_per_point = egui_ctx.native_pixels_per_point().unwrap_or(1.0);
-                    queue.resize(physical(new_size, pixels_per_point));
+                    // egui's own pixel density contains the zoom
+                    let native = egui_ctx
+                        .data(|d| d.get_temp::<WindowScale>(window_scale_id()))
+                        .map_or(1.0, |s| s.native);
+                    queue.resize(physical(new_size, native));
                     egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
                         new_size.0 as f32,
                         new_size.1 as f32,

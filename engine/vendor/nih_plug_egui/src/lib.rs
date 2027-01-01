@@ -19,7 +19,9 @@ compile_error!("There's currently no software rendering support for egui");
 
 /// Re-export for convenience.
 pub use egui_baseview::egui;
-pub use egui_baseview::{idle_check_id, IdleCheck};
+pub use egui_baseview::{
+    design_width_id, idle_check_id, window_scale_id, DesignWidth, IdleCheck, WindowScale,
+};
 
 mod editor;
 pub mod resizable_window;
