@@ -95,8 +95,11 @@ impl<'a> PersistentField<'a, EguiState> for Arc<EguiState> {
     fn set(&self, new_value: EguiState) {
         let size = new_value.saved.load();
         if self.is_open() {
-            // The open window has to follow
-            self.request_size(size);
+            // The open window has to follow. When the state brings the size it already has, it may have
+            // been made to fit the screen, which has to stay.
+            if self.request.load().is_some() || size != self.saved.load() {
+                self.request_size(size);
+            }
         } else {
             self.size.store(size);
             self.saved.store(size);
@@ -249,6 +252,25 @@ mod tests {
         s.request_fit((840, 429));
         s.closed();
         assert_eq!((s.size(), s.pending_or_current()), ((1750, 894), (1750, 894)));
+    }
+
+    #[test]
+    fn the_same_state_loaded_again_keeps_a_window_made_to_fit() {
+        let s = EguiState::from_size(2800, 1430);
+        s.open.store(true, Ordering::Release);
+        s.request_fit((1400, 715));
+        s.resolve_request(|| true);
+        PersistentField::set(&s, loaded(2800, 1430));
+        assert_eq!(s.resolve_request(|| true), None);
+        assert_eq!((s.size(), s.saved_size()), ((1400, 715), (2800, 1430)));
+        // but it does replace a size that is still waiting
+        s.request_size((1750, 894));
+        PersistentField::set(&s, loaded(2800, 1430));
+        assert_eq!(s.pending_or_current(), (2800, 1430));
+    }
+
+    fn loaded(width: u32, height: u32) -> EguiState {
+        Arc::into_inner(EguiState::from_size(width, height)).unwrap()
     }
 
     #[test]

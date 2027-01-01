@@ -289,6 +289,28 @@ where
             return;
         };
 
+        // NeoV8: baseview does not report a display with another density when the window's size in pixels happens to
+        // be the one it last reported. It does not count sizes the application set itself, so that is common after
+        // zooming (200 % on a normal display has the pixels of 100 % on a retina one).
+        #[cfg(target_os = "macos")]
+        let usable_screen = {
+            let now = appkit_window(window);
+            if let (Some(w), WindowScalePolicy::SystemScaleFactor) = (&now, self.scale_policy) {
+                let size = PhySize {
+                    width: (w.size.0 * w.native).round() as u32,
+                    height: (w.size.1 * w.native).round() as u32,
+                };
+                if w.native as f32 != self.scale.native || size != self.physical_size {
+                    self.scale.native = w.native as f32;
+                    self.physical_size = size;
+                    self.repaint_after = Some(Instant::now());
+                }
+            }
+            now.and_then(|w| w.usable_screen)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let usable_screen = None;
+
         // NeoV8: when the application stored an idle check (an `IdleCheck` in the context's temp data under
         // `idle_check_id()`), skip the whole egui pass on frames with no input, no due or requested repaint and
         // nothing changed according to the check (see NEOV8.md).
@@ -327,7 +349,7 @@ where
         if let Some(info) = self.egui_input.viewports.get_mut(&self.viewport_id) {
             info.native_pixels_per_point = Some(scale.pixels_per_point());
             info.inner_rect = Some(screen_rect);
-            info.monitor_size = usable_screen(window);
+            info.monitor_size = usable_screen;
         }
 
         self.egui_ctx.begin_pass(self.egui_input.take());
@@ -740,9 +762,20 @@ fn to_points(pos: (f32, f32), zoom: f32) -> Pos2 {
     pos2(pos.0 / zoom, pos.1 / zoom)
 }
 
-/// The size of the screen the window is on without menu bar and Dock, in window points.
+/// What AppKit says about the window right now.
 #[cfg(target_os = "macos")]
-fn usable_screen(window: &Window) -> Option<egui::Vec2> {
+struct AppKitWindow {
+    /// The view's size in window points
+    size: (f64, f64),
+    /// Physical pixels per window point
+    native: f64,
+    /// The size of the screen the window is on without menu bar and Dock, in window points
+    usable_screen: Option<egui::Vec2>,
+}
+
+/// `None` while the view is not in a window.
+#[cfg(target_os = "macos")]
+fn appkit_window(window: &Window) -> Option<AppKitWindow> {
     use objc::{msg_send, runtime::Object, sel, sel_impl};
     use raw_window_handle::RawWindowHandle;
 
@@ -759,25 +792,22 @@ fn usable_screen(window: &Window) -> Option<egui::Vec2> {
     if view.is_null() {
         return None;
     }
-    // SAFETY: baseview's view is alive during its own frame callback, which runs on the main thread. The results can
-    // be nil, and sending `visibleFrame` to nil is avoided.
-    let frame: NsRect = unsafe {
+    // SAFETY: baseview's view is alive during its own frame callback, which runs on the main thread. The window and
+    // the screen can be nil, and nothing is sent to those.
+    unsafe {
         let ns_window: *mut Object = msg_send![view, window];
         if ns_window.is_null() {
             return None;
         }
+        let bounds: NsRect = msg_send![view, bounds];
+        let native: f64 = msg_send![ns_window, backingScaleFactor];
         let screen: *mut Object = msg_send![ns_window, screen];
-        if screen.is_null() {
-            return None;
-        }
-        msg_send![screen, visibleFrame]
-    };
-    Some(vec2(frame.size[0] as f32, frame.size[1] as f32))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn usable_screen(_window: &Window) -> Option<egui::Vec2> {
-    None
+        let usable_screen = (!screen.is_null()).then(|| {
+            let frame: NsRect = msg_send![screen, visibleFrame];
+            vec2(frame.size[0] as f32, frame.size[1] as f32)
+        });
+        Some(AppKitWindow { size: (bounds.size[0], bounds.size[1]), native, usable_screen })
+    }
 }
 
 #[cfg(test)]

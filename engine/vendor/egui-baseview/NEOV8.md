@@ -11,7 +11,11 @@ unless noted:
 * `DesignWidth`: an application that stores the width it lays its interface out for gets the whole interface scaled
   to the window, sharp at any size: the zoom is part of the pixel density egui sees, and pointer positions are
   converted. `WindowScale` tells the two parts apart.
-* `ViewportInfo::monitor_size` holds the usable size of the screen in window points (macOS only).
+  A pass that resizes the window shows its picture stretched once, so `src/renderer/` tessellates at the density of
+  the pass and paints at the window's.
+* `ViewportInfo::monitor_size` holds the usable size of the screen in window points (macOS only, needs `objc`).
+* macOS: size and pixel density are read from the window at every frame. baseview misses a move to a display with
+  another density when the size in pixels stays the same, as it can after zooming.
 * Modifiers: pointer events took Ctrl for the command key on macOS too, and so cancelled a held Cmd. They and key
   events now take the whole state from the event.
 * `src/translate.rs`: the keys `+`, `-` and `=`.
