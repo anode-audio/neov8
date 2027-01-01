@@ -33,7 +33,7 @@ type Size = (usize, usize);
 /// Input pixels per output pixel, and the image set as a fraction of the large one.
 fn source(size: Size) -> (&'static Set, usize) { if size.0 * 2 <= PANEL.0 { (&SMALL, 2) } else { (&LARGE, 1) } }
 
-pub fn panel_size(width: usize) -> Size { (width, (width as f64 * PANEL.1 as f64 / PANEL.0 as f64).round() as usize) }
+pub fn panel_size(width: usize) -> Size { (width, ((width as f64 * PANEL.1 as f64 / PANEL.0 as f64).round() as usize).max(1)) }
 
 /// A picture and its place: pixels from the panel's corner, or from a knob's or light's centre.
 struct Piece { at: (i32, i32), image: Image }
@@ -88,7 +88,7 @@ fn make(size: Size, stop: &AtomicBool) -> Option<Pictures> {
             let src = open(set.light);
             let side = LIGHT_PX / part;
             // an odd number of pixels, so that the middle is one
-            let n = (side as f64 / step.0) as usize / 2 * 2 - 1;
+            let n = ((side as f64 / step.0) as usize / 2 * 2).max(2) - 1;
             let edge = (side as f64 - n as f64 * step.0) / 2.0;
             (0..9).map(|i| resample(&src, [i * side, 0, side, side], Map { at: ((i * side) as f64 + edge, edge), step }, (n, n), stop)).collect::<Option<Vec<_>>>()
         });
@@ -399,6 +399,28 @@ mod tests {
                 assert!((sum as f64) < 2.5 * n as f64, "{id} at {width}: {}", sum as f64 / n as f64);
             }
         }
+    }
+
+    /// The patch of the mark reaches over the frame of the power switch, which must look as it does on the panel.
+    #[test]
+    fn the_mark_leaves_the_power_switch_alone() {
+        for width in [1333, 2760, 5520] {
+            let p = make(panel_size(width), &GO).unwrap();
+            let mark = &p.patches[PATCHES.iter().position(|q| q.0 == "logo").unwrap()];
+            let frame = ((l::POWER[1] - l::POWER[3] / 2.0) * width as f32 / FRONT.0) as usize;
+            for y in frame..mark.at.1 as usize + mark.image.h {
+                for x in 0..mark.image.w {
+                    let there = p.panel.px[y * width + mark.at.0 as usize + x];
+                    let here = mark.image.px[(y - mark.at.1 as usize) * mark.image.w + x];
+                    assert!((0..3).all(|c| here[c].abs_diff(there[c]) <= 6), "{x}, {y} at {width}: {here:?} {there:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiny_window_is_no_reason_to_panic() {
+        for width in [1, 2, 5, 20, 31, 60] { assert!(make(panel_size(width), &GO).is_some(), "{width}"); }
     }
 
     #[test]

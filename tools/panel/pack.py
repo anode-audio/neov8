@@ -72,6 +72,8 @@ for id, px, py, w, h, ax, ay in patches:
     start = {"power": .7, "name": -1, "logo": -1}.get(id, 1.8)
     edge = lambda n: np.clip(np.minimum(np.arange(n), np.arange(n)[::-1]) / K - start, 0, 1)
     rim = Image.fromarray(to8(np.minimum(edge(h)[:, None], edge(w)[None])))
+    if id == "logo":  # it reaches over the frame of the switch, which reflects the pressed rocker in the second picture
+        rim.paste(0, (0, int((p["y"] - p["h"] / 2 - .5 - F["y"]) * K) - py, w, h))
     box = (px, py, px + w, py + h)
     atlas.paste(Image.composite(down.crop(box), up.crop(box), rim), (ax, ay))
 save(atlas, "patches", *NEAR)
