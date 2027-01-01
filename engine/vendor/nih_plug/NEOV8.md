@@ -20,3 +20,5 @@ profile sections. Changes:
   also sets the device's own sample rate, which CPAL leaves alone.
 * `src/wrapper/clap/wrapper.rs`: after loading a state the CLAP wrapper asks the host to rescan the parameter
   values. Without it the Audio Unit (`tools/au`) kept showing the defaults to the host after a project was reopened.
+* `src/wrapper/vst3/`: `request_resize()` returns the host's answer when called on the main thread. Upstream always
+  reported success (and panicked in debug builds), so the editor resized itself in a window that had not changed.

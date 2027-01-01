@@ -145,14 +145,9 @@ impl<P: Vst3Plugin> WrapperView<P> {
                 // `SharedVstPtr`. This _should_ work however.
                 let plug_view: SharedVstPtr<dyn IPlugView> =
                     mem::transmute(&self.__iplugviewvptr as *const *const _);
-                let result = plug_frame.resize_view(plug_view, &mut size);
-
-                debug_assert_eq!(
-                    result, kResultOk,
-                    "The host denied the resize, we currently don't handle this for VST3 plugins"
-                );
-
-                result == kResultOk
+                // The host calls `on_size()` from in here, which locks the editor: no lock on it may
+                // be held at this point
+                plug_frame.resize_view(plug_view, &mut size) == kResultOk
             }
             None => false,
         }

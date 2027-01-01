@@ -66,6 +66,10 @@ Needs Rust (`brew install rustup && rustup default stable`; the npm scripts find
   pressed), the joystick (drag it: left / right = −X / +X modulation, up / down = pitch bend; it springs back), the
   ← / → (REV / FWD) buttons and the three front trimmers (pitch-bend range up and down, pressure sensitivity).
   Knobs turn by dragging up or down (double-click centres a trimmer); A440 latches as the shift key for the next button.
+* **Size:** the percentage at the right below the panel sets the window from 60 to 200 %, or to what fits the screen;
+  so do Cmd (Ctrl on Windows and Linux) with `+`, `-` and `0`, and dragging the corner. KEYS hides the on-screen
+  keyboard. The last choice is kept in `ui.json`, next to `battery.bin`, for the app and for new plugin instances; a
+  DAW project keeps its own, also when it is opened on a smaller screen.
 * **Audio and MIDI settings:** AUDIO/MIDI (below the panel, app only) sets the output device, the pair of channels,
   the sample rate, the buffer size and the MIDI input. Changes apply at once and are kept in `audio.json`, next to
   `battery.bin`. The app starts on the system's output at its current rate, with the first MIDI input it finds (a USB

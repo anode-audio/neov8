@@ -22,6 +22,8 @@ mod audio_panel;
 pub mod bank;
 mod editor;
 pub mod panel;
+pub mod zoom;
+mod zoom_ui;
 
 /// The NeoV8 ROM, built by `npm run fw` (firmware/build/neov8.bin).
 pub static NEOV8_ROM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../firmware/build/neov8.bin"));
@@ -110,8 +112,11 @@ pub struct V8Params {
 
 impl Default for V8Params {
     fn default() -> Self {
+        // the last choice; tests must not depend on the user's file
+        let ui = zoom::file().filter(|_| !cfg!(test)).map(|p| zoom::Saved::load(&p)).unwrap_or_default();
+        let (w, h) = zoom::size(ui.width, ui.keys);
         Self {
-            editor_state: EguiState::from_size(1400, 715),
+            editor_state: EguiState::from_size(w, h),
             bram: Mutex::new(Vec::new()),
             master: FloatParam::new("Master volume", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 }),
             master_tune: FloatParam::new("Master tune", 0.0, FloatRange::Linear { min: -MASTER_TUNE_ST as f32, max: MASTER_TUNE_ST as f32 }).with_unit(" st"),
@@ -454,6 +459,7 @@ nih_export_vst3!(NeoV8);
 #[cfg(test)]
 mod tests {
     use super::MidiOut;
+    use nih_plug_egui::EguiState;
 
     #[test]
     fn midi_out_splits_messages_with_running_status_and_sysex() {
@@ -465,5 +471,16 @@ mod tests {
             got,
             vec![vec![0x90, 60, 100], vec![0x90, 62, 0], vec![0xc1, 5], vec![0xf0, 0x03, 0x41, 0x00, 0xf7], vec![0xf8], vec![0xb0, 7, 100]]
         );
+    }
+
+    /// Projects saved before the window could be resized hold this form, and it carries the chosen size, not one
+    /// reduced to fit a screen.
+    #[test]
+    fn the_window_size_is_stored_as_before() {
+        let s = EguiState::from_size(1400, 715);
+        s.request_fit((840, 429));
+        assert_eq!(serde_json::to_string(&*s).unwrap(), r#"{"size":[1400,715]}"#);
+        let old: EguiState = serde_json::from_str(r#"{"size":[2800,1430]}"#).unwrap();
+        assert_eq!(old.saved_size(), (2800, 1430));
     }
 }
