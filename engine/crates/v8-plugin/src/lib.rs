@@ -21,7 +21,10 @@ pub mod audio;
 mod audio_panel;
 pub mod bank;
 mod editor;
+pub mod layout;
 pub mod panel;
+mod resample;
+mod skin;
 pub mod zoom;
 mod zoom_ui;
 

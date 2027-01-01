@@ -19,3 +19,5 @@ unless noted:
 * Modifiers: pointer events took Ctrl for the command key on macOS too, and so cancelled a held Cmd. They and key
   events now take the whole state from the event.
 * `src/translate.rs`: the keys `+`, `-` and `=`.
+* `undrawn_textures`: not every pass is drawn, but egui reports a new or freed texture only in the pass it happens in.
+  Upstream forgets those of undrawn passes ("Failed to find texture"); here they wait for the next drawn one.

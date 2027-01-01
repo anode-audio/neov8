@@ -26,6 +26,8 @@ rfd = "0.15"
 # audio.json (audio.rs)
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# the pictures of the panel (resample.rs); the version rfd's tree already has
+image-webp = "0.2"
 
 # the bank dialog opens from the main queue (editor.rs pick_bank); the version rfd already uses
 [target.'cfg(target_os = "macos")'.dependencies]

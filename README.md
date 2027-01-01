@@ -60,12 +60,13 @@ Needs Rust (`brew install rustup && rustup default stable`; the npm scripts find
 
 * **Standalone app:** `npm run app:install` builds `NeoV8.app` (icon in `tools/app/`, made by `make-icon.py`) and
   installs it in `~/Applications`: open it from Finder, Spotlight or Launchpad. `npm run app` builds and starts it
-  from the terminal. It shows NeoV8 with a front panel drawn after a real
-  Rev4 module (displays, LEDs, every button, the trimmers, arpeggiator speed, MASTER TUNE / VOLUME, POWER), the
+  from the terminal. It shows NeoV8 with a front panel rendered after a real
+  Rev4 module (`tools/panel/`: displays, LEDs, every button, the trimmers, arpeggiator speed, MASTER TUNE / VOLUME, POWER), the
   pressure / Fc-pedal controls and a VPK-5 keyboard drawn after the real one: 61 keys (velocity from where a key is
   pressed), the joystick (drag it: left / right = −X / +X modulation, up / down = pitch bend; it springs back), the
   ← / → (REV / FWD) buttons and the three front trimmers (pitch-bend range up and down, pressure sensitivity).
-  Knobs turn by dragging up or down (double-click centres a trimmer); A440 latches as the shift key for the next button.
+  Knobs turn by dragging up or down, with Shift ten times finer (double-click centres a trimmer); A440 latches as the
+  shift key for the next button.
 * **Size:** the percentage at the right below the panel sets the window from 60 to 200 %, or to what fits the screen;
   so do Cmd (Ctrl on Windows and Linux) with `+`, `-` and `0`, and dragging the corner. KEYS hides the on-screen
   keyboard. The last choice is kept in `ui.json`, next to `battery.bin`, for the app and for new plugin instances; a

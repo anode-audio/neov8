@@ -1,5 +1,5 @@
-"""Silk-screen artwork from layout.json: print.svg (the mylar), caps.svg (digits on the key caps), lit.svg (everything
-that can light up, white on black). Text becomes outlines, so the result does not depend on installed fonts.
+"""Silk-screen artwork from layout.json: print.svg (the mylar), named.svg (the same with name and maker's mark), caps.svg
+(digits on the key caps), light-*.svg (everything that can light up, white on black). Text becomes outlines, so the result does not depend on installed fonts.
 
 usage: artwork.py <output folder>      needs fonttools"""
 import json, math, sys
@@ -9,10 +9,11 @@ from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
+import lettering
 
 HERE = Path(__file__).parent
 L = json.loads((HERE / "layout.json").read_text())
-WHITE, INK, BLACK, FIELD = "#f4f4f6", "#1a191d", "#131418", "#dadbc6"
+WHITE, INK, BLACK, FIELD = "#f4f4f6", "#1a191d", "#131418", "#d3d4bf"
 WINDOW, SEGMENT = "#250609", "#4a0c12"  # display behind the red window: off
 FONTS = {"futura": ("Jost.ttf", 800), "helvetica": ("Arimo.ttf", 650), "eurostile": ("Michroma.ttf", None)}
 _fonts = {}
@@ -92,22 +93,29 @@ def digits(d, shown, colour):
                    for o, s in zip((-6.7, 6.0), shown or (None, None)))
 
 
-def svg(body):
-    x0, y0, x1, y1 = L["proof"]
-    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x0} {y0} {x1 - x0} {y1 - y0}" width="{x1 - x0}mm" height="{y1 - y0}mm">{body}</svg>\n'
+def svg(body, box=None):
+    f = L["front"]
+    x0, y0, w, h = box or (f["x"], f["y"], f["w"], f["h"])
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x0} {y0} {w} {h}" width="{w}mm" height="{h}mm">{body}</svg>\n'
 
 
 def scale_marks(k):
-    col, out = INK if k["ink"] == "black" else WHITE, []
-    for i in range(11):
-        a = math.radians(-240 + 30 * i)
-        out.append(f'<circle cx="{k["x"] + 8.75 * math.cos(a):.3f}" cy="{k["y"] + 8.75 * math.sin(a):.3f}" r=".62" fill="{col}"/>')
-    out.append(text("0", k["x"], k["y"] - 10.85, 1.25, "futura", col, 700))
-    for s, dx in (("−", -6.4), ("+", 6.5)): out.append(text(s, k["x"] + dx, k["y"] + 7.75, 1.9, "helvetica", col, 700))
+    """The dots around a knob. Numbers or signs depend on the scale."""
+    col, kind, out = INK if k["ink"] == "black" else WHITE, k["scale"], []
+    n, first = (9, -210) if kind == "nine" else (11, -240)
+    for i in range(n):
+        a = math.radians(first + 30 * i); c, s = math.cos(a), math.sin(a)
+        out.append(f'<circle cx="{k["x"] + 8.75 * c:.3f}" cy="{k["y"] + 8.75 * s:.3f}" r=".62" fill="{col}"/>')
+        if kind == "ten":
+            r = 11.25 if i == 10 else 10.85
+            out.append(text(str(i), k["x"] + r * c, k["y"] + r * s, 1.25, "futura", col, 700))
+    if kind == "bipolar": out.append(text("0", k["x"], k["y"] - 10.85, 1.25, "futura", col, 700))
+    if kind in ("bipolar", "plusminus"):
+        for s, dx in (("−", -6.4), ("+", 6.5)): out.append(text(s, k["x"] + dx, k["y"] + 7.75, 1.9, "helvetica", col, 700))
     return "".join(out)
 
 
-def print_layer():
+def print_layer(named):
     m, f = L["mylar"], L["field"]
     o = [f'<rect x="-40" y="-10" width="{m["w"] + 80}" height="{m["h"] + 20}" fill="{BLACK}"/>',
          f'<rect x="{f["x"]}" y="{f["y"]}" width="{f["x2"] - f["x"]}" height="{f["y2"] - f["y"]}" rx="{f["r"]}" fill="{FIELD}"/>']
@@ -124,6 +132,9 @@ def print_layer():
         o.append(text(l["text"], l["x"], l["y"], l["cap"], l["font"], INK if l.get("ink") == "black" else WHITE, l.get("weight"),
                       l.get("track", 0.0), l.get("width"), .42 if l["font"] == "eurostile" else 0.0))
     o += [scale_marks(k) for k in L["knobs"]]
+    if named:
+        o.append(lettering.name(L["name"]["x"], L["name"]["y"], L["name"]["w"], WHITE))
+        o.append(lettering.logo(L["logo"]["x"], L["logo"]["y"], L["logo"]["w"], WHITE))
     return svg("".join(o))
 
 
@@ -132,16 +143,13 @@ def caps_layer():
                "".join(text(b["digit"], b["x"], b["y"] + .1, 3.55, "helvetica", "#211d1a", 560) for b in L["buttons"] if b.get("digit")))
 
 
-def lit_layer(displays, leds):
-    o = ['<rect x="-50" y="-50" width="600" height="300" fill="#000"/>']
-    o += [digits(d, displays[d["id"]], "#fff") for d in L["displays"]]
-    o += [f'<circle cx="{l["x"]}" cy="{l["y"]}" r="1.2" fill="#fff"/>' for l in L["leds"] if l["id"] in leds]
-    return svg("".join(o))
-
-
 if __name__ == "__main__":
     out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
-    (out / "print.svg").write_text(print_layer())
+    (out / "print.svg").write_text(print_layer(False))
+    (out / "named.svg").write_text(print_layer(True))
     (out / "caps.svg").write_text(caps_layer())
-    # the proof shows the factory bank after start-up, and two LEDs on the light field
-    (out / "lit.svg").write_text(lit_layer({"left": ("3", "1"), "right": ("3.", "6"), "step": ("0", "0")}, {"normal_l", "normal_r", "hold_l", "edit"}))
+    # what can light up, each alone in a square of LIGHT mm: the parts of a digit, its point, an LED
+    half = L["light"] / 2
+    for i, k in enumerate("abcdefg."):
+        (out / f"light-{i}.svg").write_text(svg('<rect x="-50" y="-50" width="100" height="100" fill="#000"/>' + digit(0, 0, k.strip("."), k == ".", "#fff"), (-half, -half, 2 * half, 2 * half)))
+    (out / "light-8.svg").write_text(svg('<rect x="-50" y="-50" width="100" height="100" fill="#000"/><circle r="1.2" fill="#fff"/>', (-half, -half, 2 * half, 2 * half)))

@@ -11,8 +11,9 @@ pub const STEPS: [u32; 6] = [60, 75, 100, 125, 150, 200];
 /// room for the title bar of our window or the host's
 const TITLE_BARS: f32 = 60.0;
 
-/// Design height with and without the on-screen keyboard.
-pub fn design_height(keys: bool) -> f32 { if keys { 715.0 } else { 480.0 } }
+/// Design height with and without the on-screen keyboard. Windows saved with the earlier, drawn panel are 715 or 480
+/// high; `keys_shown` still tells them apart.
+pub fn design_height(keys: bool) -> f32 { if keys { 699.0 } else { 464.0 } }
 
 pub fn step_width(percent: u32) -> f32 { DESIGN_W * percent as f32 / 100.0 }
 
@@ -91,9 +92,9 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(size(1400.0, true), (1400, 715));
-        assert_eq!(size(2800.0, true), (2800, 1430));
-        assert_eq!(size(1400.0, false), (1400, 480));
+        assert_eq!(size(1400.0, true), (1400, 699));
+        assert_eq!(size(2800.0, true), (2800, 1398));
+        assert_eq!(size(1400.0, false), (1400, 464));
         assert_eq!(percent(1050.0), 75);
     }
 
@@ -107,6 +108,15 @@ mod tests {
     }
 
     #[test]
+    fn windows_from_before_keep_their_keyboard() {
+        for p in STEPS {
+            let w = step_width(p);
+            let old = |h: f32| (w as u32, (w * h / DESIGN_W).round() as u32);
+            assert!(keys_shown(old(715.0)) && !keys_shown(old(480.0)), "{p} %");
+        }
+    }
+
+    #[test]
     fn limits() {
         assert_eq!(clamp(100.0, true, None), 840.0);
         assert_eq!(clamp(9999.0, true, None), 2800.0);
@@ -114,7 +124,7 @@ mod tests {
         assert_eq!(clamp(2800.0, true, LAPTOP), 1512.0);
         assert_eq!(clamp(2800.0, true, DESK), 2800.0);
         // a low, wide screen: the height decides
-        assert_eq!(clamp(2800.0, true, Some((3000.0, 775.0))), 1400.0);
+        assert_eq!(clamp(2800.0, true, Some((3000.0, 759.0))), 1400.0);
         // a screen smaller than the smallest size: the minimum wins
         assert_eq!(clamp(1400.0, true, Some((640.0, 480.0))), 840.0);
     }

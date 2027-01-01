@@ -100,6 +100,8 @@ where
     bg_color: Rgba,
     close_requested: bool,
     repaint_after: Option<Instant>,
+    /// NeoV8: texture changes of passes that were not drawn
+    undrawn_textures: egui::TexturesDelta,
 }
 
 impl<State, U> EguiWindow<State, U>
@@ -198,6 +200,7 @@ where
             bg_color,
             close_requested,
             repaint_after: Some(start_time),
+            undrawn_textures: Default::default(),
         }
     }
 
@@ -402,6 +405,9 @@ where
             self.repaint_after = Some(Instant::now());
         }
 
+        // NeoV8: egui reports a new or freed texture once, also when this pass is not going to be drawn
+        self.undrawn_textures.append(std::mem::take(&mut full_output.textures_delta));
+
         let now = Instant::now();
         let do_repaint_now = if let Some(t) = self.repaint_after {
             now >= t || viewport_output.repaint_delay.is_zero()
@@ -410,6 +416,7 @@ where
         };
 
         if do_repaint_now {
+            full_output.textures_delta = std::mem::take(&mut self.undrawn_textures);
             self.renderer.render(
                 #[cfg(feature = "opengl")]
                 window,
