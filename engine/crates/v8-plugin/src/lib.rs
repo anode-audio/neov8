@@ -22,6 +22,7 @@ mod audio_panel;
 pub mod bank;
 mod editor;
 pub mod panel;
+pub mod zoom;
 
 /// The NeoV8 ROM, built by `npm run fw` (firmware/build/neov8.bin).
 pub static NEOV8_ROM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../firmware/build/neov8.bin"));
@@ -108,8 +109,11 @@ pub struct V8Params {
 
 impl Default for V8Params {
     fn default() -> Self {
+        // the last choice; tests must not depend on the user's file
+        let ui = zoom::file().filter(|_| !cfg!(test)).map(|p| zoom::Saved::load(&p)).unwrap_or_default();
+        let (w, h) = zoom::size(ui.width, ui.keys);
         Self {
-            editor_state: EguiState::from_size(1400, 715),
+            editor_state: EguiState::from_size(w, h),
             bram: Mutex::new(Vec::new()),
             master: FloatParam::new("Master volume", 0.8, FloatRange::Linear { min: 0.0, max: 1.0 }),
             master_tune: FloatParam::new("Master tune", 0.0, FloatRange::Linear { min: -MASTER_TUNE_ST as f32, max: MASTER_TUNE_ST as f32 }).with_unit(" st"),
