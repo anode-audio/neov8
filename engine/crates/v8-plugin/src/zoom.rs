@@ -14,7 +14,7 @@ const TITLE_BARS: f32 = 60.0;
 /// Design height with and without the on-screen keyboard.
 pub fn design_height(keys: bool) -> f32 { if keys { 715.0 } else { 480.0 } }
 
-fn step_width(percent: u32) -> f32 { DESIGN_W * percent as f32 / 100.0 }
+pub fn step_width(percent: u32) -> f32 { DESIGN_W * percent as f32 / 100.0 }
 
 fn limits() -> (f32, f32) { (step_width(STEPS[0]), step_width(STEPS[STEPS.len() - 1])) }
 

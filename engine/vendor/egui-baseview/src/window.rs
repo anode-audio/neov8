@@ -274,9 +274,7 @@ where
 
     /// Update the pressed key modifiers when a mouse event has sent a new set of modifiers.
     fn update_modifiers(&mut self, modifiers: &Modifiers) {
-        self.egui_input.modifiers.alt = !(*modifiers & Modifiers::ALT).is_empty();
-        self.egui_input.modifiers.shift = !(*modifiers & Modifiers::SHIFT).is_empty();
-        self.egui_input.modifiers.command = !(*modifiers & Modifiers::CONTROL).is_empty();
+        self.egui_input.modifiers = egui_modifiers(modifiers);
     }
 }
 
@@ -316,16 +314,11 @@ where
             .egui_ctx
             .data(|d| d.get_temp::<DesignWidth>(design_width_id()))
             .map(|d| d.0);
-        let old_zoom = self.scale.zoom;
-        self.scale.zoom = zoom(self.physical_size.width as f32 / self.scale.native, design);
-        let scale = self.scale;
-        if scale.zoom != old_zoom {
-            // The pointer is still at the same place in the window, which is another place in the interface
-            if let Some(pos) = &mut self.pointer_pos_in_points {
-                *pos = to_points((pos.x * old_zoom, pos.y * old_zoom), scale.zoom);
-                self.egui_input.events.push(egui::Event::PointerMoved(*pos));
-            }
+        let new_zoom = zoom(self.physical_size.width as f32 / self.scale.native, design);
+        if self.scale.set_zoom(new_zoom, &mut self.pointer_pos_in_points) {
+            self.egui_input.events.extend(self.pointer_pos_in_points.map(egui::Event::PointerMoved));
         }
+        let scale = self.scale;
         self.egui_ctx
             .data_mut(|d| d.insert_temp(window_scale_id(), scale));
         let screen_rect =
@@ -380,7 +373,10 @@ where
         // the sharp one in the next frame.
         let resized = self.physical_size != size_before;
         if resized {
-            self.scale.zoom = zoom(self.physical_size.width as f32 / self.scale.native, design);
+            let new_zoom = zoom(self.physical_size.width as f32 / self.scale.native, design);
+            if self.scale.set_zoom(new_zoom, &mut self.pointer_pos_in_points) {
+                self.egui_input.events.extend(self.pointer_pos_in_points.map(egui::Event::PointerMoved));
+            }
             self.repaint_after = Some(Instant::now());
         }
 
@@ -536,6 +532,9 @@ where
                 use keyboard_types::Code;
 
                 let pressed = event.state == keyboard_types::KeyState::Down;
+                // NeoV8: a host can keep the release of a modifier to itself. On some systems the state is the one
+                // before this event, so the modifier keys' own events still count below.
+                self.update_modifiers(&event.modifiers);
 
                 match event.code {
                     Code::ShiftLeft | Code::ShiftRight => self.egui_input.modifiers.shift = pressed,
@@ -699,10 +698,35 @@ impl WindowScale {
     fn pixels_per_point(&self) -> f32 {
         self.native * self.zoom
     }
+
+    /// The pointer stays at the same place in the window, which is another place in the interface. Returns whether
+    /// it moved there.
+    fn set_zoom(&mut self, zoom: f32, pointer: &mut Option<Pos2>) -> bool {
+        let old = std::mem::replace(&mut self.zoom, zoom);
+        match pointer {
+            Some(pos) if old != zoom => {
+                *pos = to_points((pos.x * old, pos.y * old), zoom);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 pub fn window_scale_id() -> egui::Id {
     egui::Id::new("egui_baseview_window_scale")
+}
+
+fn egui_modifiers(modifiers: &Modifiers) -> egui::Modifiers {
+    let ctrl = modifiers.contains(Modifiers::CONTROL);
+    let mac_cmd = cfg!(target_os = "macos") && modifiers.contains(Modifiers::META);
+    egui::Modifiers {
+        alt: modifiers.contains(Modifiers::ALT),
+        ctrl,
+        shift: modifiers.contains(Modifiers::SHIFT),
+        mac_cmd,
+        command: if cfg!(target_os = "macos") { mac_cmd } else { ctrl },
+    }
 }
 
 fn zoom(window_width_points: f32, design: Option<f32>) -> f32 {
@@ -775,5 +799,30 @@ mod tests {
         assert_eq!(to_points((2800.0, 100.0), 2.0), pos2(1400.0, 50.0));
         let p = to_points((840.0, 60.0), 0.6);
         assert!((p - pos2(1400.0, 100.0)).length() < 0.001, "{p:?}");
+    }
+
+    #[test]
+    fn the_command_key_survives_pointer_events() {
+        let m = egui_modifiers(&(Modifiers::META | Modifiers::SHIFT));
+        assert_eq!((m.command, m.mac_cmd, m.ctrl, m.shift), (cfg!(target_os = "macos"), cfg!(target_os = "macos"), false, true));
+        let m = egui_modifiers(&Modifiers::CONTROL);
+        assert_eq!((m.command, m.mac_cmd, m.ctrl), (!cfg!(target_os = "macos"), false, true));
+    }
+
+    #[test]
+    fn zoom_keys_are_translated() {
+        use crate::translate::translate_virtual_key;
+        let key = |s: &str| translate_virtual_key(&keyboard_types::Key::Character(s.into()));
+        assert_eq!([key("+"), key("="), key("-")], [Some(egui::Key::Plus), Some(egui::Key::Equals), Some(egui::Key::Minus)]);
+    }
+
+    #[test]
+    fn a_resting_pointer_keeps_its_place_in_the_window() {
+        let mut scale = WindowScale { native: 2.0, zoom: 1.0 };
+        let mut pointer = Some(pos2(1400.0, 700.0));
+        assert!(scale.set_zoom(2.0, &mut pointer));
+        assert_eq!((scale.zoom, pointer), (2.0, Some(pos2(700.0, 350.0))));
+        assert!(!scale.set_zoom(2.0, &mut pointer));
+        assert!(!scale.set_zoom(1.0, &mut None));
     }
 }

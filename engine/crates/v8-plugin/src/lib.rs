@@ -23,6 +23,7 @@ pub mod bank;
 mod editor;
 pub mod panel;
 pub mod zoom;
+mod zoom_ui;
 
 /// The NeoV8 ROM, built by `npm run fw` (firmware/build/neov8.bin).
 pub static NEOV8_ROM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../firmware/build/neov8.bin"));

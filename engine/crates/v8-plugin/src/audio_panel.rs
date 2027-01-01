@@ -3,6 +3,7 @@
 //! Esc or a click outside closes it.
 
 use crate::editor::{BLACK, LINE, TEXT};
+use crate::zoom_ui;
 use nih_plug::wrapper::standalone::control::{AudioMidiSettings, StandaloneControl, Status};
 use nih_plug_egui::egui::{self, Align, Color32, ComboBox, Frame, Layout, Margin, Modal, RichText, Sense, Stroke, Vec2};
 
@@ -113,7 +114,7 @@ fn columns(ui: &mut egui::Ui, left: impl FnOnce(&mut egui::Ui), right: impl FnOn
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        ui.label(RichText::new(title).size(12.0).color(LINE));
+        ui.label(RichText::new(title).size(zoom_ui::text(ui.ctx(), 12.0)).color(LINE));
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::hover());
         ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0_f32, LINE.gamma_multiply(0.45)));
     });

@@ -8,7 +8,7 @@
 //! button, as holding it on the panel.
 
 use crate::panel::{self, OCT_L, OCT_R, POTS_L, POTS_R, POT_ARP_SPEED};
-use crate::{audio, audio_panel, bank, Cmd, Shared, V8Params, STANDALONE};
+use crate::{audio, audio_panel, bank, zoom_ui, Cmd, Shared, V8Params, STANDALONE};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use nih_plug_egui::{create_egui_editor, idle_check_id, widgets, IdleCheck};
@@ -66,6 +66,7 @@ struct UiState {
     vpk_rev: bool,
     vpk_fwd: bool,
     audio_panel: bool,
+    zoom: zoom_ui::State,
 }
 
 /// Panel units -> screen.
@@ -98,13 +99,14 @@ fn fingerprint(shared: &Shared, params: &V8Params) -> u64 {
 }
 
 pub fn create(params: Arc<V8Params>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
-    let state = UiState { a440: false, pots: [64.0; 16], note: None, last_save: Instant::now(), status: String::new(), joy: (0.0, 0.0), vpk_rev: false, vpk_fwd: false, audio_panel: false };
+    let state = UiState { a440: false, pots: [64.0; 16], note: None, last_save: Instant::now(), status: String::new(), joy: (0.0, 0.0), vpk_rev: false, vpk_fwd: false, audio_panel: false, zoom: Default::default() };
     // The window runs an egui pass only on input, on a requested repaint or when the fingerprint of what it
     // shows changed (vendor/egui-baseview/NEOV8.md): an idle panel costs a hash per screen refresh.
     let shown = Arc::new(AtomicU64::new(0));
     let (check_shared, check_params, check_shown) = (shared.clone(), params.clone(), shown.clone());
     let check = IdleCheck(Arc::new(move || fingerprint(&check_shared, &check_params) != check_shown.load(Ordering::Relaxed)));
-    create_egui_editor(params.editor_state.clone(), state, move |ctx, _| {
+    create_egui_editor(params.editor_state.clone(), state, move |ctx, st| {
+        zoom_ui::setup(ctx, &mut st.zoom);
         ctx.data_mut(|d| d.insert_temp(idle_check_id(), check.clone()));
     }, move |ctx, setter, st| {
         let ram: [u8; 16] = std::array::from_fn(|i| shared.display[i].load(Ordering::Relaxed));
@@ -126,6 +128,7 @@ pub fn create(params: Arc<V8Params>, shared: Arc<Shared>) -> Option<Box<dyn Edit
             if let Ok(b) = params.bram.lock() { if b.len() == 0x2000 { crate::save_bram_file(&b); } }
             st.last_save = Instant::now();
         }
+        zoom_ui::begin(ctx, &params, &mut st.zoom, st.audio_panel);
         egui::CentralPanel::default().frame(egui::Frame::default().fill(Color32::from_rgb(12, 12, 12)).inner_margin(10.0)).show(ctx, |ui| {
             if !shared.ready.load(Ordering::Relaxed) {
                 ui.colored_label(TEXT, "Starting (first start: loading the bank and tuning the oscillators)…");
@@ -137,11 +140,17 @@ pub fn create(params: Arc<V8Params>, shared: Arc<Shared>) -> Option<Box<dyn Edit
             draw_panel(ui, &pan, &ram, st, &send, &params, setter);
             ui.add_space(8.0);
             strip(ui, st, &send, &params, setter);
-            ui.add_space(6.0);
-            vpk5(ui, st, &send, &params, setter);
+            if zoom_ui::keys_shown(ctx) {
+                ui.add_space(6.0);
+                vpk5(ui, st, &send, &params, setter);
+            } else {
+                release_keyboard(st, &send, &params, setter);
+            }
         });
         if st.audio_panel {
             if let Some(c) = audio::control() { st.audio_panel = audio_panel::show(ctx, c); }
+        } else {
+            zoom_ui::grip(ctx, &params, &mut st.zoom);
         }
     })
 }
@@ -460,7 +469,11 @@ fn strip(ui: &mut egui::Ui, st: &mut UiState, send: &dyn Fn(Cmd), params: &V8Par
                 st.audio_panel = true;
             }
         }
-        ui.label(&st.status);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            zoom_ui::menu(ui, params);
+            // what is left is for the status
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(&st.status).truncate()));
+        });
     });
     ui.horizontal(|ui| {
         ui.style_mut().visuals.override_text_color = Some(TEXT);
@@ -632,6 +645,20 @@ fn vpk5(ui: &mut egui::Ui, st: &mut UiState, send: &dyn Fn(Cmd), params: &V8Para
         if let Some(n) = st.note { send(Cmd::Note(n, false, 64)); }
         if let Some((n, vel)) = want { send(Cmd::Note(n, true, vel)); }
         st.note = want.map(|w| w.0);
+    }
+}
+
+/// The keyboard has gone while something on it was held (a project loaded meanwhile can do that): let go of it.
+fn release_keyboard(st: &mut UiState, send: &dyn Fn(Cmd), params: &V8Params, setter: &ParamSetter) {
+    if let Some(n) = st.note.take() { send(Cmd::Note(n, false, 64)); }
+    for (fwd, held) in [(false, &mut st.vpk_rev), (true, &mut st.vpk_fwd)] {
+        if std::mem::take(held) { send(Cmd::VpkButton(fwd, false)); }
+    }
+    if std::mem::take(&mut st.joy) != (0.0, 0.0) {
+        for p in [&params.joystick_x, &params.joystick_y] {
+            setter.set_parameter(p, 0.0);
+            setter.end_set_parameter(p);
+        }
     }
 }
 

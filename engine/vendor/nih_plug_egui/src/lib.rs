@@ -150,8 +150,18 @@ impl EguiState {
         self.request.store(Some(Request { size, save: false }));
     }
 
+    /// The window has closed. The next one may open on a larger screen, so it starts from the persisted
+    /// size again.
+    pub(crate) fn closed(&self) {
+        self.open.store(false, Ordering::Release);
+        if let Some(Request { size, save: true }) = self.request.swap(None) {
+            self.saved.store(size);
+        }
+        self.size.store(self.saved.load());
+    }
+
     /// The size to tell the host: the requested one while there is a request.
-    pub(crate) fn pending_or_current(&self) -> (u32, u32) {
+    pub fn pending_or_current(&self) -> (u32, u32) {
         self.request.load().map_or(self.size(), |r| r.size)
     }
 
@@ -224,6 +234,21 @@ mod tests {
         s.request_fit((1400, 715));
         s.resolve_request(|| true);
         assert_eq!((s.size(), s.saved_size()), ((1400, 715), (2800, 1430)));
+    }
+
+    #[test]
+    fn a_closed_window_forgets_the_screen_it_was_made_to_fit() {
+        let s = EguiState::from_size(2800, 1430);
+        s.request_fit((1400, 715));
+        s.resolve_request(|| true);
+        s.closed();
+        assert_eq!((s.size(), s.saved_size()), ((2800, 1430), (2800, 1430)));
+        // a state loaded right before closing is not lost, a fit is
+        s.request_size((1750, 894));
+        s.closed();
+        s.request_fit((840, 429));
+        s.closed();
+        assert_eq!((s.size(), s.pending_or_current()), ((1750, 894), (1750, 894)));
     }
 
     #[test]

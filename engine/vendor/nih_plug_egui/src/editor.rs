@@ -188,7 +188,7 @@ unsafe impl Send for EguiEditorHandle {}
 
 impl Drop for EguiEditorHandle {
     fn drop(&mut self) {
-        self.egui_state.open.store(false, Ordering::Release);
+        self.egui_state.closed();
         // XXX: This should automatically happen when the handle gets dropped, but apparently not
         self.window.close();
     }
