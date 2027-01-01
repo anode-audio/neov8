@@ -154,8 +154,8 @@ pub enum Task<P: Plugin> {
     /// Trigger a restart with the given restart flags. This is a bit set of the flags from
     /// [`vst3_sys::vst::RestartFlags`].
     TriggerRestart(i32),
-    /// Request the editor to be resized according to its current size. Right now there is no way to
-    /// handle "denied resize" requests yet.
+    /// Request the editor to be resized according to its current size. Whoever needs the host's
+    /// answer uses [`WrapperInner::request_resize()`] on the main thread instead.
     RequestResize,
 }
 
@@ -420,6 +420,25 @@ impl<P: Vst3Plugin> WrapperInner<P> {
         }
     }
 
+    /// Ask the host to resize the editor to its current size. On the main thread this returns the
+    /// host's answer. Elsewhere the request is posted, and its answer is not known here.
+    pub fn request_resize(&self) -> bool {
+        let is_main_thread = {
+            let event_loop = self.event_loop.borrow();
+            event_loop.as_ref().unwrap().is_main_thread()
+        };
+        if is_main_thread {
+            match &*self.plug_view.read() {
+                Some(plug_view) => unsafe { plug_view.request_resize() },
+                None => false,
+            }
+        } else {
+            let task_posted = self.schedule_gui(Task::RequestResize);
+            nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
+            task_posted
+        }
+    }
+
     /// Get a parameter's ID based on a `ParamPtr`. Used in the `GuiContext` implementation for the
     /// gesture checks.
     #[allow(unused)]
@@ -643,8 +662,9 @@ impl<P: Vst3Plugin> MainThreadExecutor<Task<P>> for WrapperInner<P> {
             Task::RequestResize => match &*self.plug_view.read() {
                 Some(plug_view) => unsafe {
                     nih_debug_assert!(is_gui_thread);
-                    let success = plug_view.request_resize();
-                    nih_debug_assert!(success, "Failed requesting a window resize");
+                    if !plug_view.request_resize() {
+                        nih_log!("The host refused to resize the editor");
+                    }
                 },
                 None => nih_debug_assert_failure!("Can't resize a closed editor"),
             },

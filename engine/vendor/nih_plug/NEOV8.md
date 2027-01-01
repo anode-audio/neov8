@@ -18,3 +18,5 @@ profile sections. Changes:
 * `src/wrapper/standalone/backend/coreaudio.rs` (new): asks CoreAudio directly what a device supports. CPAL opens it
   for input to find out, which fails for outputs without inputs (a MacBook's speakers): they could not be used. It
   also sets the device's own sample rate, which CPAL leaves alone.
+* `src/wrapper/vst3/`: `request_resize()` returns the host's answer when called on the main thread. Upstream always
+  reported success (and panicked in debug builds), so the editor resized itself in a window that had not changed.

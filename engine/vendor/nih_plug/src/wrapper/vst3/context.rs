@@ -124,12 +124,7 @@ impl<P: Vst3Plugin> GuiContext for WrapperGuiContext<P> {
     }
 
     fn request_resize(&self) -> bool {
-        let task_posted = self.inner.schedule_gui(Task::RequestResize);
-        nih_debug_assert!(task_posted, "The task queue is full, dropping task...");
-
-        // TODO: We don't handle resize request failures right now. In practice this should however
-        //       not happen.
-        true
+        self.inner.request_resize()
     }
 
     // All of these functions are supposed to be called from the main thread, so we'll put some
