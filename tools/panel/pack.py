@@ -111,7 +111,8 @@ def under(x0, y0, x1, y1):
     x, y, w, h = region(x0, y0, x1, y1)
     return ", ".join(str(int(v)) for v in np.median(np.asarray(up.crop((x, y, x + w, y + h))).reshape(-1, 3), 0))
 d = L["displays"][0]
-grounds = (under(d["x"] + 1, d["y"] + .8, d["x"] + d["w"] - 1, d["y"] + 1.3), under(60, 52, 66, 56), under(225, 105, 285, 111))
+grounds = (under(d["x"] + 1, d["y"] + .8, d["x"] + d["w"] - 1, d["y"] + 1.3), under(60, 52, 66, 56), under(225, 105, 285, 111),
+           under(162.9, 55.7, 163.9, 56.7))
 
 # --- the table
 def pos(o): return f'{o["x"] - F["x"]:.2f}, {o["y"] - F["y"]:.2f}'
@@ -142,6 +143,9 @@ pub const LIGHT_MAX: f32 = {LIGHT_MAX};
 pub const WINDOW: [u8; 3] = [{grounds[0]}];
 pub const DARK: [u8; 3] = [{grounds[1]}];
 pub const FIELD: [u8; 3] = [{grounds[2]}];
+/// An unlit LED on the light part, and its size in mm.
+pub const FIELD_LED: [u8; 3] = [{grounds[3]}];
+pub const LED_RADIUS: f32 = 1.3;
 /// From the middle of a display to the middles of its two digits.
 pub const DIGITS: [f32; 2] = [-6.7, 6.0];
 

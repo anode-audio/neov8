@@ -161,7 +161,11 @@ struct Textures {
 
 impl Textures {
     fn new(ctx: &egui::Context, p: Pictures) -> Self {
-        let led = [l::DARK, l::FIELD].map(|ground| upload(ctx, &shine(&p.light, &[(8, 0)], ground)));
+        // an unlit LED is a dark dot, also on the light part of the panel
+        let dot = l::LED_RADIUS * p.size.0 as f32 / FRONT.0;
+        let led = [(l::DARK, l::DARK), (l::FIELD, l::FIELD_LED)].map(|(ground, led)| {
+            upload(ctx, &shine(&p.light, &[(8, 0)], |x, y| if x.hypot(y) < dot { led } else { ground }))
+        });
         Self {
             size: p.size,
             panel: upload(ctx, &Piece { at: (0, 0), image: p.panel }),
@@ -177,9 +181,10 @@ impl Textures {
 fn to_linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }
 fn to_srgb(v: f32) -> f32 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } }
 
-/// What to add to a ground of this colour so that it looks lit by these parts, each with its offset in pixels. Light
+/// What to add to a ground of this colour (by the distance from the middle, in pixels) so that it looks lit by these
+/// parts, each with its offset in pixels. Light
 /// adds up as light, not as pixel values: seven glowing segments would be far too bright otherwise.
-fn shine(light: &[Image], parts: &[(usize, i32)], ground: [u8; 3]) -> Piece {
+fn shine(light: &[Image], parts: &[(usize, i32)], ground: impl Fn(f32, f32) -> [u8; 3]) -> Piece {
     let n = light[0].w;
     let (min, max) = parts.iter().fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
     let w = n + (max - min) as usize;
@@ -192,16 +197,18 @@ fn shine(light: &[Image], parts: &[(usize, i32)], ground: [u8; 3]) -> Piece {
             for (p, s) in row.iter().zip(&mut out[(dx - min) as usize..]) { for c in 0..3 { s[c] += linear[p[c] as usize]; } }
         }
     }
-    let ground = ground.map(|v| to_linear(v as f32 / 255.0));
-    let px = sum.iter().map(|s| {
-        let c = |i: usize| {
-            let at = |v: f32| encoded[(v.min(1.0) * FINE) as usize];
-            (at(ground[i] + s[i]) - at(ground[i]) + 0.5) as u8
+    let at = |v: f32| encoded[(v.min(1.0) * FINE) as usize];
+    let (left, top) = (min - n as i32 / 2, -(n as i32) / 2);
+    let px = sum.iter().enumerate().map(|(i, s)| {
+        let g = ground((left + (i % w) as i32) as f32, (top + (i / w) as i32) as f32);
+        let c = |c: usize| {
+            let g = linear[g[c] as usize] / LIGHT_MAX;
+            (at(g + s[c]) - at(g) + 0.5) as u8
         };
         // no alpha: added to what is there
         [c(0), c(1), c(2), 0]
     }).collect();
-    Piece { at: (min - n as i32 / 2, -(n as i32) / 2), image: Image { w, h: n, px } }
+    Piece { at: (left, top), image: Image { w, h: n, px } }
 }
 
 /// The frame for an angle (-150 to +150 degrees), and what is left to turn it by.
@@ -298,7 +305,7 @@ impl Skin {
         if t.displays[i].as_ref().is_none_or(|d| d.0 != on) {
             let px = t.size.0 as f32 / FRONT.0;
             let parts: Vec<_> = (0..16).filter(|b| on[b / 8] & 1 << (b % 8) != 0).map(|b| (b % 8, (DIGITS[b / 8] * px).round() as i32)).collect();
-            let texture = if parts.is_empty() { Texture { at: (0, 0), tiles: vec![] } } else { upload(at.painter.ctx(), &shine(&t.light, &parts, l::WINDOW)) };
+            let texture = if parts.is_empty() { Texture { at: (0, 0), tiles: vec![] } } else { upload(at.painter.ctx(), &shine(&t.light, &parts, |_, _| l::WINDOW)) };
             t.displays[i] = Some((on, texture));
         }
         if let Some((_, texture)) = self.textures.as_ref().and_then(|t| t.displays[i].as_ref()) {
@@ -407,16 +414,19 @@ mod tests {
     fn light_adds_up_as_light() {
         let grey = |v| Image { w: 3, h: 3, px: vec![[v, v, v, 255]; 9] };
         let light = vec![grey(100); 9];
-        let one = shine(&light, &[(0, 0)], [0; 3]).image.px[0][0] as f32;
+        let one = shine(&light, &[(0, 0)], |_, _| [0; 3]).image.px[0][0] as f32;
         let eight: Vec<_> = (0..8).map(|i| (i, 0)).collect();
-        let all = shine(&light, &eight, [0; 3]).image.px[0][0] as f32;
+        let all = shine(&light, &eight, |_, _| [0; 3]).image.px[0][0] as f32;
         // eight times the light is about 2.4 times the pixel value
         assert!(all > 2.0 * one && all < 2.8 * one, "{one} {all}");
         // less to add on a bright ground, and never beyond white
-        assert!((shine(&light, &[(0, 0)], [220; 3]).image.px[0][0] as f32) < one / 2.0);
-        assert!(shine(&vec![grey(255); 9], &eight, [220; 3]).image.px[0][0] <= 35);
+        assert!((shine(&light, &[(0, 0)], |_, _| [220; 3]).image.px[0][0] as f32) < one / 2.0);
+        assert!(shine(&vec![grey(255); 9], &eight, |_, _| [220; 3]).image.px[0][0] <= 35);
+        // a dark spot on a bright ground takes more
+        let spot = shine(&light, &[(0, 0)], |x, _| if x == 0.0 { [0; 3] } else { [220; 3] }).image.px;
+        assert!(spot[1][0] > 2 * spot[0][0] && spot[0] == spot[2]);
         // two digits side by side
-        let p = shine(&light, &[(0, -4), (0, 3)], [0; 3]);
+        let p = shine(&light, &[(0, -4), (0, 3)], |_, _| [0; 3]);
         assert_eq!((p.image.w, p.at), (10, (-5, -1)));
         assert!(p.image.px[3][0] == 0 && p.image.px[0][0] > 0 && p.image.px[9][0] > 0);
     }
@@ -434,7 +444,7 @@ mod tests {
             let bytes = px(&p.panel) + p.patches.iter().chain(&p.knobs).map(|q| px(&q.image)).sum::<usize>();
             let t = Instant::now();
             let lit: Vec<_> = (0..16).map(|b| (b % 8, if b < 8 { 0 } else { 40 })).collect();
-            let shine = (px(&shine(&p.light, &lit, l::WINDOW).image), t.elapsed());
+            let shine = (px(&shine(&p.light, &lit, |_, _| l::WINDOW).image), t.elapsed());
             println!("{percent} % at {density}x: {took:?}, {:.1} MB, a display {:?}", (bytes + 3 * shine.0) as f64 / 1e6, shine.1);
         }
     }

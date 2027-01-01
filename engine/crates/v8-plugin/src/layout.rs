@@ -68,6 +68,9 @@ pub const LIGHT_MAX: f32 = 1.5;
 pub const WINDOW: [u8; 3] = [45, 28, 29];
 pub const DARK: [u8; 3] = [33, 34, 37];
 pub const FIELD: [u8; 3] = [215, 217, 197];
+/// An unlit LED on the light part, and its size in mm.
+pub const FIELD_LED: [u8; 3] = [59, 35, 40];
+pub const LED_RADIUS: f32 = 1.3;
 /// From the middle of a display to the middles of its two digits.
 pub const DIGITS: [f32; 2] = [-6.7, 6.0];
 
