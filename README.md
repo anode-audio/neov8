@@ -6,6 +6,7 @@
 >
 > **[Download the app and plugins](https://github.com/anode-audio/neov8/releases/latest)** for macOS, Windows and
 > Linux. Our work is on the `anode` branch; `main` follows upstream.
+> Trouble with these builds? [Open an issue here](https://github.com/anode-audio/neov8/issues), not upstream.
 
 A new operating system for the **Octave-Plateau Voyetra Eight Rev4** analog polysynth, designed to run on
 the unmodified hardware (swap the four 2764 EPROMs) and to keep the original battery-RAM patch layout.
