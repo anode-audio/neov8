@@ -1,5 +1,13 @@
 # NeoV8
 
+> **This is the Anode Labs fork** of [r0main-f/neov8](https://github.com/r0main-f/neov8). The firmware, the simulator
+> and the sound model are r0main-f's work. We added a rendered front panel, a resizable window, an Audio Unit for Logic
+> and GarageBand, and audio and MIDI settings in the app, and offered all of it back upstream.
+>
+> **[Download the app and plugins](https://github.com/anode-audio/neov8/releases/latest)** for macOS, Windows and
+> Linux. Our work is on the `anode` branch; `main` follows upstream. Problems with these builds go to us, not to
+> r0main-f.
+
 A new operating system for the **Octave-Plateau Voyetra Eight Rev4** analog polysynth, designed to run on
 the unmodified hardware (swap the four 2764 EPROMs) and to keep the original battery-RAM patch layout.
 Plus a browser **front-panel simulator** to try the navigation before burning anything.
