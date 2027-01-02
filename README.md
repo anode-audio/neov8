@@ -1,5 +1,7 @@
 # NeoV8
 
+![The NeoV8 app: the Voyetra Eight's front panel above its keyboard](docs/neov8-app.webp)
+
 > **This is the Anode Labs fork** of [r0main-f/neov8](https://github.com/r0main-f/neov8). The firmware, the simulator
 > and the sound model are r0main-f's work. We added a rendered front panel, a resizable window, an Audio Unit for Logic
 > and GarageBand, and audio and MIDI settings in the app, and offered all of it back upstream.
