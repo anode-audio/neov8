@@ -34,7 +34,7 @@ jobs:
         include:
           - { name: linux, os: ubuntu-22.04 }
           - { name: windows, os: windows-latest }
-          - { name: macos, os: macos-14 }
+          - { name: macos, os: macos-15 }
     runs-on: ${{ matrix.os }}
     env:
       # small, stripped binaries for distribution (the local release profile keeps debug info for profiling)

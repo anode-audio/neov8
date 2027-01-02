@@ -335,7 +335,7 @@ mod tests {
     use super::*;
     use crate::zoom;
 
-    const GO: AtomicBool = AtomicBool::new(false);
+    static GO: AtomicBool = AtomicBool::new(false);
 
     /// Width of the panel in points at 100 %: the window without its margins.
     const AT_100: f32 = zoom::DESIGN_W - 20.0;
