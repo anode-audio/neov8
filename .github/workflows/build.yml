@@ -113,6 +113,9 @@ jobs:
             macos)
               sh tools/app/bundle-macos.sh engine/target/neov8-universal "$D"
               cp -R engine/target/bundled/NeoV8.component "$D"/
+              # the Audio Unit contains these two
+              { cat engine/target/au/_deps/clap-wrapper-src/LICENSE; echo; cat engine/target/au/cpm/AudioUnitSDK/LICENSE.txt; } \
+                > "$D"/LICENSE-AudioUnit.txt
               codesign --force --deep -s - "$D"/NeoV8.clap "$D"/NeoV8.vst3 "$D"/NeoV8.component
               (cd dist && ditto -c -k --keepParent NeoV8-macos NeoV8-macos.zip) ;;
           esac

@@ -20,4 +20,5 @@ Eight (see banks/README.md in the source). LOAD BANK also takes other banks (Sys
 8 KB battery image .bin). Your programs are kept in
 ~/Library/Application Support/NeoV8/battery.bin (the app) or in the DAW project (the plugin).
 
-NeoV8 is free software (GPL-3.0-or-later): https://github.com/r0main-f/neov8
+NeoV8 is free software (GPL-3.0-or-later), made by r0main-f: https://github.com/r0main-f/neov8
+This is the Anode Labs build of it. Its source: https://github.com/anode-audio/neov8
